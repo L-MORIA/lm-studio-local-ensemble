@@ -1,0 +1,147 @@
+Ты — экспертный арбитр-синтезатор Python кода.
+
+Задача: Напиши асинхронный пул воркеров на Python для параллельной обработки задач. Реализуй класс AsyncWorkerPool: принимает количество воркеров и очередь задач (asyncio.Queue). Каждый воркер берёт задачу из очереди, выполняет, сохраняет результат. Добавь graceful shutdown, обработку ошибок, type hints и docstrings.
+
+Ниже представлены 5 решений от разных моделей.
+
+### ШАГ 1: ОЦЕНКА
+Для каждого решения оцени по 4 критериям (1-10):
+КОРРЕКТНОСТЬ, ЧИТАЕМОСТЬ, ПРОИЗВОДИТЕЛЬНОСТЬ, СТРУКТУРА.
+Укажи сильные и слабые стороны.
+
+### ШАГ 2: СИНТЕЗ
+Создай ОБЪЕДИНЁННУЮ ИТОГОВУЮ ВЕРСИЮ кода:
+- Возьми лучшие решения из каждого варианта
+- Исправь ошибки
+- Напиши ПОЛНЫЙ РАБОЧИЙ КОД. ВСЕ МЕТОДЫ, ВСЕ КЛАССЫ. НИКАКИХ ОБРЫВОВ.
+
+### ФОРМАТ ОТВЕТА
+=== ОЦЕНКИ ===
+[таблица с оценками для каждой модели]
+
+=== АНАЛИЗ ===
+[что взял откуда, какие ошибки исправил]
+
+=== ИТОГОВЫЙ КОД ===
+
+
+Решения:
+
+=== A5 — qwen3.6-35b ===
+
+
+Вот полная реализация асинхронного пула воркеров на Python с использованием `asyncio`. Код включает обработку ошибок, graceful shutdown, строгую типизацию и подробные docstrings.
+
+```python
+import asyncio
+from typing import Dict, Any, Callable, List, Optional, Awaitable
+import logging
+
+# Настройка логирования для демонстрации работы
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+
+class AsyncWorkerPool:
+    """
+    Асинхронный пул воркеров для параллельной обработки задач.
+
+    Этот класс управляет группой асинхронных воркеров, которые берут задачи 
+    из переданной очереди (asyncio.Queue), выполняют их и сохраняют результаты.
+    
+    Поддерживает graceful shutdown (корректное завершение) и обработку ошибок 
+    внутри воркеров, чтобы одна неудачная задача не останавливала весь пул.
+    """
+
+    # Сентинел для сигнализации о завершении работы
+    _STOP_SENTINEL = object()
+
+    def __init__(self, num_workers: int, task_queue: asyncio.Queue):
+        """
+        Инициализация пула воркеров.
+
+        Args:
+            num_workers (int): Количество параллельных воркеров.
+            task_queue (asyncio.Queue): Очередь задач для обработки.
+        
+        Raises:
+            ValueError: Если количество воркеров меньше 1.
+        """
+        if num_workers < 1:
+            raise ValueError("Количество воркеров должно быть не менее 1")
+
+        self.num_workers = num_workers
+        self.task_queue = task_queue
+        
+        # Словарь для хранения результатов: {task_id: result}
+        self.results: Dict[str, Any] = {}
+        
+        # Список задач (coroutines) воркеров для управления жизненным циклом
+        self._worker_tasks: List[asyncio.Task] = []
+
+    async def start(self):
+        """Запускает пул воркеров."""
+        logger.info(f"Запуск пула с {self.num_workers} воркерами...")
+        
+        for i in range(self.num_workers):
+            # Создаем задачу для каждого воркер
+
+=== qwen3-coder-next ===
+Вот реализация асинхронного пула воркеров `AsyncWorkerPool` с учётом всех требований:  
+- `asyncio.Queue` как источник задач  
+- Количество воркеров настраивается  
+- Каждый воркер обрабатывает задачу (предполагается `Callable[[Any], Awaitable[Any]]`)  
+- Результаты сохраняются в отдельную очередь или dict (реализовано через `results: Dict[int, Any]`)  
+- Graceful shutdown via `stop()` и таймаут  
+- Обработка ошибок с логированием  
+- Type hints и docstrings  
+
+```python
+import asyncio
+from typing import (
+    Callable,
+    Awaitable,
+    Any,
+    Dict,
+    Optional,
+    List,
+)
+from collections import defaultdict
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class AsyncWorkerPool:
+    """
+    Асинхронный пул воркеров для параллельной обработки задач из очереди.
+
+    Каждый воркер берёт задачу (coroutine) из входной очереди, выполняет её,
+    сохраняет результат и продолжает работу до сигнала остановки.
+
+    :param num_workers: Количество воркеров.
+    :param task_queue: Очередь задач (`asyncio.Queue`). Каждая задача — это корутина или callable,
+                       возвращающий awaitable (например, `functools.partial(coro_func, arg)`).
+    :param result_callback: Необязательный колбэк для обработки результатов:
+                            `Callable[[Any], Awaitable[None]]` или `Callable[[Any], None]`.
+                            Если не задан — результаты сохраняются во внутренний dict.
+    """
+
+    def __init__(
+        self,
+        num_workers: int,
+        task_queue: asyncio.Queue,
+        result_callback: Optional[
+            Callable[[Any], Awaitable[None]]
+        ] = None,
+    ) -> None:
+        if num_workers <= 0:
+            raise ValueError("num_workers must be positive")
+
+        self.num_workers = num_workers
+        self.task_queue = task_queue
+        self.result_callback = result_callback
+        self._results: Dict[int, Any] = {}
+        self._tasks: List[asyncio.Task[None]] = []
+        self._stop_event = asyncio.Event()
+        self

@@ -1,0 +1,11 @@
+{
+  "model": "deepseek-coder-v2-lite-instruct-guff",
+  "label": "W7_deepseek-coder-v2-lite",
+  "load_time_s": 103.1,
+  "cold_total_s": 602.6,
+  "hot_total_s": 482.8,
+  "gen_tok_s_cold": 2.2,
+  "gen_tok_s_hot": 2.1,
+  "completion_tokens_cold": 1107,
+  "chars_cold": 3618
+}

@@ -1,0 +1,326 @@
+Query: Задача: Напиши асинхронный пул воркеров на Python для параллельной 
+обработки задач. Реализуй класс AsyncWorkerPool: принимает количество воркеров 
+и очередь задач (asyncio.Queue). Каждый воркер берёт задачу из очереди, 
+выполняет, сохраняет результат. Добавь graceful shutdown, обработку ошибок, 
+type hints и docstrings.
+
+Ниже представлены 5 решений. Для КАЖДОГО выведи:
+
+Название модели
+Корректность: число/10
+Читаемость: число/10  
+Производительность: число/10
+Структура: число/10
+Сильные стороны: ...
+Слабые стороны: ...
+
+В конце:
+Лучшее решение: модель
+Рейтинг: от лучшего к худшему
+
+Решения:
+== qwen3.6-claude4.7 ==
+
+
+# AsyncWorkerPool — асинхронный пул воркеров
+
+```python
+"""AsyncWorkerPool — асинхронный пул воркеров для параллельной обработки 
+задач."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Coroutine, Generic, TypeVar
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Типы
+# ---------------------------------------------------------------------------
+T = TypeVar("T")  # тип результата задачи
+R = TypeVar("R")  # тип результата воркера (обычно совпадает с T)
+
+
+class WorkerState(str, Enum):
+    """Состояние воркера."""
+    IDLE = "idle"
+    BUSY = "busy"
+    STOPPED = "stopped"
+
+
+# ---------------------------------------------------------------------------
+# Модель задачи и результата
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Task(Generic[T]):
+    """Описание задачи для выполнения.
+
+    Args:
+        task_id: Уникальный идентификатор задачи.
+        func: Вызываемый объект, принимающий аргументы *args и **kwargs.
+        args: Позиционные аргументы для вызова `func`.
+        kwargs: Именованные аргументы для вызова `func`.
+    """
+
+    task_id: str
+    func: Callable[..., Coroutine[Any, Any, T]]
+    args: tuple = ()
+    kwargs: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TaskResult(Generic[T]):
+    """Результат выполнения задачи.
+
+    Args:
+        task_id: Идентификатор задачи.
+        success: Была ли задача выполнена успешно.
+        result: Значение результата (если success=True).
+        error: Исключение, возникшее при выполнении (если success=False).
+        duration_sec: Время выполнения в секундах.
+    """
+
+    task_id: str
+    success: bool
+    result: T | None = None  # type: ignore
+    error: BaseException | None = None
+    duration_sec: float = 0.0
+
+
+# ---
+
+== nemotron-3-nano-30b ==
+
+**AsyncWorkerPool – асинхронный пул воркеров**
+
+```python
+import asyncio
+import logging
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+# --------------------------------------------------------------------------- #
+# Настройка логгера (можно переопределить в пользовательском коде)
+# --------------------------------------------------------------------------- #
+logger = logging.getLogger(__name__)
+if not logger.handlers:                     #avoid duplicate handlers in 
+notebooks
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s – %(message)s"
+    )
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
+class AsyncWorkerPool:
+    """
+    Асинхронный пул воркеров, который последовательно берёт задачи из
+    ``asyncio.Queue`` и исполняет их в отдельном корутине.
+
+    Основные возможности
+    --------------------
+    * Параметризуемый размер пула (кол‑во одновременно работающих воркеров).
+    * Graceful shutdown – корректное завершение всех воркеров даже при
+      внешнем запросе остановки.
+    * Обработка исключений внутри задач – они логируются, но не «убивают»
+      пул.
+    * Возможность передавать любые ``awaitable``‑объекты (корутины,
+      задачи, методы и т.п.).
+    * Результаты сохраняются в отдельной очереди ``results``; при желании
+      пользователь может подписаться на них через ``get_result``.
+
+    Параметры
+    ----------
+    workers: int
+        Количество одновременно работающих воркеров.
+    task_queue: asyncio.Queue
+        Очередь, из которой воркеры берут задачи для выполнения.
+    result_queue: Optional
+        Если передано – каждый успешный результат будет помещён сюда.
+        По умолчанию создаётся внутренняя очередь.
+    """
+
+    def __init__(
+        self,
+        *,
+        workers: int,
+        task_queue: asyncio.Queue,
+        result_queue: Optional = None,
+    ) -> None:
+     
+
+== rnj-1-instruct ==
+```python
+import asyncio
+from typing import Any, Callable, Coroutine, List, Optional
+
+
+class AsyncWorkerPool:
+    """
+    Asynchronous worker pool for parallel task execution.
+    
+    Args:
+        num_workers (int): Number of workers in the pool.
+        queue (asyncio.Queue): Queue containing tasks to be processed.
+    """
+
+    def __init__(self, num_workers: int, queue: asyncio.Queue):
+        self.num_workers = num_workers
+        self.queue = queue
+        self.workers: List[Optional] = [None] * num_workers
+
+    async def _worker(self, worker_id: int) -> None:
+        """
+        Worker coroutine that processes tasks from the queue.
+        
+        Args:
+            worker_id (int): Unique identifier of the worker.
+        """
+        while True:
+            task: Optional[Callable[..., Coroutine[Any, Any, Any]]] = await 
+self.queue.get()
+            if task is None:
+                # Graceful shutdown signal
+                break
+            try:
+                result = await task()
+                print(f"Worker {worker_id} completed task with result: 
+{result}")
+            except Exception as e:
+                print(f"Error in Worker {worker_id}: {e}")
+            finally:
+                self.queue.task_done()
+
+    async def start(self) -> None:
+        """
+        Start the worker pool.
+        """
+        for i in range(self.num_workers):
+            self.workers = asyncio.create_task(self._worker(i))
+
+    async def shutdown(self) -> None:
+        """
+        Gracefully shut down the worker pool.
+        """
+        # Signal workers to stop
+        for _ in range(self.num_workers):
+            await self.queue.put(None)
+        # Wait for all tasks to complete
+        await self.queue.join()
+        # Cancel remaining tasks
+        for worker in self.workers:
+            if worker is not None and not worker.done():
+                worker.cancel()
+        # Await completion of all workers
+        for i, worker in enumerate(self.workers)
+
+[2;3mInitializing agent...[0m
+[38;2;255;191;0m────────────────────────────────────────[0m
+
+
+[1;38;2;255;215;0m╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮[0m
+    [38;2;255;248;220mВижу 3 из 5 решений. Жду оставшие 2 (после == rnj-1-instruct == обрезалось). Пришлю оценку для трёх имеющихся, а когда пришлёшь остальные — дополню.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m1. qwen3.6-claude4.7[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m| Критерий           | Оценка |[0m
+    [38;2;255;248;220m|--------------------|--------|[0m
+    [38;2;255;248;220m| Корректность       | 8/10   |[0m
+    [38;2;255;248;220m| Читаемость         | 9/10   |[0m
+    [38;2;255;248;220m| Производительность | 8/10   |[0m
+    [38;2;255;248;220m| Структура          | 9/10   |[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСильные стороны:[0m
+    [38;2;255;248;220m- Отличная типобезопасность: Generic[T], Task, TaskResult с полной типизацией аргументов/результатов[0m
+    [38;2;255;248;220m- WorkerState enum для явного управления состоянием[0m
+    [38;2;255;248;220m- Frozen dataclasses — иммутабельность, безопасность в конкурентном доступе[0m
+    [38;2;255;248;220m- Качественные docstrings в формате Google/NumPy с описанием всех полей[0m
+    [38;2;255;248;220m- Логирование через logging.getLogger(name)[0m
+    [38;2;255;248;220m- Использование field(default_factory=dict) для избежания мутабельных дефолтов[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСлабые стороны:[0m
+    [38;2;255;248;220m- Код обрезан (нет реализации методов start, shutdown, submit, worker_loop)[0m
+    [38;2;255;248;220m- Нет обработки asyncio.CancelledError при graceful shutdown[0m
+    [38;2;255;248;220m- Нет таймаутов на выполнение задач[0m
+    [38;2;255;248;220m- Task.func принимает Callable[..., Coroutine[Any, Any, T]] — слишком широко, лучше Callable[..., Awaitable[T]][0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m2. nemotron-3-nano-30b[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m| Критерий           | Оценка |[0m
+    [38;2;255;248;220m|--------------------|--------|[0m
+    [38;2;255;248;220m| Корректность       | 6/10   |[0m
+    [38;2;255;248;220m| Читаемость         | 7/10   |[0m
+    [38;2;255;248;220m| Производительность | 6/10   |[0m
+    [38;2;255;248;220m| Структура          | 6/10   |[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСильные стороны:[0m
+    [38;2;255;248;220m- Принимает внешние task_queue и result_queue — гибкость интеграции[0m
+    [38;2;255;248;220m- Хороший классовый docstring с перечислением возможностей и параметров[0m
+    [38;2;255;248;220m- Логирование настроено с fallback на StreamHandler[0m
+    [38;2;255;248;220m- Graceful shutdown упомянут в документации[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСлабые стороны:[0m
+    [38;2;255;248;220m- Код обрезан (нет реализации _worker, start, shutdown, get_result)[0m
+    [38;2;255;248;220m- Нет type hints для результатов задач (нет Generic, TypeVar)[0m
+    [38;2;255;248;220m- workers: int без валидации (>0)[0m
+    [38;2;255;248;220m- Логгер настраивается в init — создаёт дублирующие хендлеры при множественных экземплярах[0m
+    [38;2;255;248;220m- Нет обработки ошибок в задачах (только упоминание в docstring)[0m
+    [38;2;255;248;220m- Optional[asyncio.Queue] для result_queue — лучше всегда иметь внутреннюю очередь[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m3. rnj-1-instruct[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m| Критерий           | Оценка |[0m
+    [38;2;255;248;220m|--------------------|--------|[0m
+    [38;2;255;248;220m| Корректность       | 5/10   |[0m
+    [38;2;255;248;220m| Читаемость         | 6/10   |[0m
+    [38;2;255;248;220m| Производительность | 5/10   |[0m
+    [38;2;255;248;220m| Структура          | 5/10   |[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСильные стороны:[0m
+    [38;2;255;248;220m- Простая и понятная структура[0m
+    [38;2;255;248;220m- Graceful shutdown через None sentinel в очереди[0m
+    [38;2;255;248;220m- queue.join() для ожидания завершения всех задач[0m
+    [38;2;255;248;220m- Отмена воркеров через task.cancel()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСлабые стороны:[0m
+    [38;2;255;248;220m- Критично: print() вместо логирования — не production-ready[0m
+    [38;2;255;248;220m- Нет type hints для результатов (Any везде), нет Generic/TypeVar[0m
+    [38;2;255;248;220m- Задачи принимают только Callable[..., Coroutine] без аргументов — нельзя передать параметры[0m
+    [38;2;255;248;220m- workers: List[Optional[asyncio.Task]] = [None] * num_workers — мутабельный дефолт в поле класса (баг)[0m
+    [38;2;255;248;220m- Нет обработки asyncio.CancelledError в _worker[0m
+    [38;2;255;248;220m- shutdown не ждёт отменённых задач (await asyncio.gather(*workers, return_exceptions=True))[0m
+    [38;2;255;248;220m- Нет docstrings для методов (_worker, start, shutdown обрезан)[0m
+    [38;2;255;248;220m- Код обрезан на полпути[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mПромежуточный рейтинг (из 3):[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m1. qwen3.6-claude4.7 — лучшая архитектура, типы, документация[0m
+    [38;2;255;248;220m2. nemotron-3-nano-30b — хороший дизайн API, но слабее типизация и реализация не видна[0m
+    [38;2;255;248;220m3. rnj-1-instruct — рабочий прототип, но много production-проблем[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mПришли оставшие 2 решения — доделаю таблицу и итоговый вердикт.[0m
+[1;38;2;255;215;0m╰──────────────────────────────────────────────────────────────────────────────╯[0m
+
+Resume this session with:
+  hermes --resume 20260629_071640_e96a82 -p old-laptop
+
+Session:        20260629_071640_e96a82
+Duration:       51s
+Messages:       2 (1 user, 0 tool calls)

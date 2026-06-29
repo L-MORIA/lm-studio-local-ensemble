@@ -1,0 +1,166 @@
+Query: Оцени 3 решения задачи AsyncWorkerPool.
+
+W4 qwen3.6-claude4.7:
+
+
+# AsyncWorkerPool — асинхронный пул воркеров
+
+```python
+"""AsyncWorkerPool — асинхронный пул воркеров для параллельной обработки 
+задач."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Coroutine, Generic, TypeVar
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Типы
+# ---------------------------------------------------------------------------
+T = TypeVar("T")  # тип результата задачи
+R = TypeVar("R")  # тип результата воркера (обычно совпадает с T)
+
+
+class WorkerState(str, Enum):
+    """Состояние воркера."""
+    IDLE = "idle"
+    BUSY = "busy"
+    STOPPED = "stopped"
+
+
+# ---------------------------------------------------------------------------
+# Модель задачи и результата
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Task(Generic[T]):
+    """Описание задачи для выполнения.
+
+    Args:
+        task_id: Уникальный идентификатор задачи.
+        func: Вызываемый объект, принимающий аргументы *args и **kwargs.
+        args: Позиционные аргументы для вызова `func`.
+        kwargs: Именованные аргументы для вызова `func`.
+    """
+
+    task_id: str
+    func: Callable[..., Coroutine[Any, Any, T]]
+    args: tuple = ()
+    kwargs: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TaskResult(Generic[T]):
+    """Результат выполнения задачи.
+
+    Args:
+        task_id: Идентификатор задачи.
+        success: Была ли задача выполнена успешно.
+        result: Значение результата (если success=True).
+        error: Исключение, возникшее при выполнении (если success=False).
+        duration_sec: Время выполнения в секундах.
+    """
+
+    task_id: str
+    success: bool
+    result: T | None = None  # type: ignore
+    error: BaseException | None = None
+    duration_sec: float = 0.0
+
+
+# ---
+
+W5 A5-qwen3.6-35b:
+
+
+W2 nemotron-3-nano-30b:
+
+**AsyncWorkerPool – асинхронный пул воркеров**
+
+```python
+import asyncio
+import logging
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+# --------------------------------------------------------------------------- #
+# Настройка логгера (можно переопределить в пользовательском коде)
+# --------------------------------------------------------------------------- #
+logger = logging.getLogger(__name__)
+if not logger.handlers:                     #avoid duplicate handlers in 
+notebooks
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s – %(message)s"
+    )
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
+class AsyncWorkerPool:
+    """
+    Асинхронный пул воркеров, который последовательно берёт задачи из
+    ``asyncio.Queue`` и исполняет их в отдельном корутине.
+
+    Основные возможности
+    --------------------
+    * Параметризуемый размер пула (кол‑во одновременно работающих воркеров).
+    * Graceful shutdown – корректное завершение всех воркеров даже при
+      внешнем запросе остановки.
+    * Обработка исключений внутри задач – они логируются, но не «убивают»
+      пул.
+    * Возможность передавать любые ``awaitable``‑объекты (корутины,
+      задачи, методы и т.п.).
+    * Результаты сохраняются в отдельной очереди ``results``; при желании
+      пользователь может подписаться на них через ``get_result``.
+
+    Параметры
+    ----------
+    workers: int
+        Количество одновременно работающих воркеров.
+    task_queue: asyncio.Queue
+        Очередь, из которой воркеры берут задачи для выполнения.
+    result_queue: Optional
+        Если передано – каждый успешный результат будет помещён сюда.
+        По умолчанию создаётся внутренняя очередь.
+    """
+
+    def __init__(
+        self,
+        *,
+        workers: int,
+        task_queue: asyncio.Queue,
+        result_queue: Optional = None,
+    ) -> None:
+     
+
+Для каждого: Корректность 1-10, Читаемость 1-10, Производительность 1-10, 
+Структура 1-10.
+Формат: НАЗВАНИЕ_МОДЕЛИ | Корр X/10 | Чит X/10 | Произв X/10 | Струк X/10
+[2;3mInitializing agent...[0m
+[38;2;255;191;0m────────────────────────────────────────[0m
+
+
+[1;38;2;255;215;0m╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮[0m
+    [38;2;255;248;220mW4 qwen3.6-claude4.7 | Корр 3/10 | Чит 8/10 | Произв 5/10 | Струк 7/10  [0m
+    [38;2;255;248;220mКод обрывается после определения Task/TaskResult — нет реализации пула, воркеров, shutdown, очередей. Хорошие типы и датаклассы, но незакончен.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mW5 A5-qwen3.6-35b | Корр 0/10 | Чит 0/10 | Произв 0/10 | Струк 0/10  [0m
+    [38;2;255;248;220mКод полностью отсутствует — только название модели.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mW2 nemotron-3-nano-30b | Корр 4/10 | Чит 7/10 | Произв 5/10 | Струк 6/10  [0m
+    [38;2;255;248;220mЕсть класс AsyncWorkerPool с init, документация, очередь задач/результатов. Обрывается в середине init — нет worker loop, shutdown, submit, get_result методов.[0m
+[1;38;2;255;215;0m╰──────────────────────────────────────────────────────────────────────────────╯[0m
+
+Resume this session with:
+  hermes --resume 20260629_071938_2d2004 -p old-laptop
+
+Session:        20260629_071938_2d2004
+Duration:       1m 15s
+Messages:       2 (1 user, 0 tool calls)

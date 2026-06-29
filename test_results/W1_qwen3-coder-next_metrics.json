@@ -1,0 +1,11 @@
+{
+  "model": "qwen3-coder-next",
+  "label": "W1_qwen3-coder-next",
+  "load_time_s": 75.2,
+  "cold_total_s": 121.4,
+  "hot_total_s": 108.9,
+  "gen_tok_s_cold": 56.1,
+  "gen_tok_s_hot": 21.9,
+  "completion_tokens_cold": 2594,
+  "chars_cold": 10623
+}

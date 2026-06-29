@@ -1,0 +1,11 @@
+{
+  "model": "rnj-1-instruct",
+  "label": "W9_rnj-1",
+  "load_time_s": 9.4,
+  "cold_total_s": 11.7,
+  "hot_total_s": 12.4,
+  "gen_tok_s_cold": 278.5,
+  "gen_tok_s_hot": 56.2,
+  "completion_tokens_cold": 643,
+  "chars_cold": 3169
+}

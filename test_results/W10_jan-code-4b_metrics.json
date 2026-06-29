@@ -1,0 +1,11 @@
+{
+  "model": "jan-code-4b",
+  "label": "W10_jan-code-4b",
+  "load_time_s": 35.9,
+  "cold_total_s": 395.8,
+  "hot_total_s": 271.9,
+  "gen_tok_s_cold": 7.4,
+  "gen_tok_s_hot": 7.8,
+  "completion_tokens_cold": 2657,
+  "chars_cold": 11076
+}

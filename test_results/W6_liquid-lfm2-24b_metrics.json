@@ -1,0 +1,11 @@
+{
+  "model": "liquid/lfm2-24b-a2b",
+  "label": "W6_liquid-lfm2-24b",
+  "load_time_s": 26.3,
+  "cold_total_s": 23.7,
+  "hot_total_s": 19.7,
+  "gen_tok_s_cold": 12950.0,
+  "gen_tok_s_hot": 54.7,
+  "completion_tokens_cold": 1295,
+  "chars_cold": 4502
+}

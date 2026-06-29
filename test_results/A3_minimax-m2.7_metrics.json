@@ -1,0 +1,11 @@
+{
+  "model": "minimax-m2.7",
+  "label": "A3_minimax-m2.7",
+  "load_time_s": 107.7,
+  "cold_total_s": 1055.9,
+  "hot_total_s": 0,
+  "gen_tok_s_cold": 3.3,
+  "gen_tok_s_hot": 0,
+  "completion_tokens_cold": 3141,
+  "chars_cold": 12516
+}

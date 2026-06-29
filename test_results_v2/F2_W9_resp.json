@@ -1,0 +1,29 @@
+{
+  "id": "chatcmpl-dr53ci4o6wvaiwtfinqejl",
+  "object": "chat.completion",
+  "created": 1782738939,
+  "model": "rnj-1-instruct",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Below is a complete implementation of an asynchronous TTL cache with LRU eviction policy and persistence to JSON file in Python. \nThe `AsyncTTLCache` class uses `asyncio` for asynchronous operations.\n\n```python\nimport asyncio\nimport json\nimport os\nfrom collections import OrderedDict\nfrom typing import Any, Dict, Optional, TypeVar\n\nT = TypeVar('T')\n\nclass AsyncTTLCache:\n    \"\"\"\n    Asynchronous TTL Cache with LRU eviction policy and JSON persistence.\n    \n    Args:\n        max_size (int): Maximum number of items to store in the cache.\n        ttl (int): Time-to-live for each item in seconds.\n        filename (str): Filename to persist the cache state.\n    \"\"\"\n\n    def __init__(self, max_size: int = 128, ttl: int = 3600, filename: str = 'cache.json'):\n        self.max_size = max_size\n        self.ttl = ttl\n        self.filename = filename\n        self.cache: OrderedDict[str, Any] = OrderedDict()\n        self.lock = asyncio.Lock()\n\n    async def get(self, key: str) -> Optional[T]:\n        \"\"\"\n        Retrieve item from the cache with given key. Returns None if not found or expired.\n        \n        Args:\n            key (str): Key of the item to retrieve.\n\n        Returns:\n            T: The value associated with the key, or None if not found or expired.\n        \"\"\"\n        async with self.lock:\n            if key in self.cache:\n                # Check TTL\n                timestamp, value = self.cache[key]\n                if asyncio.get_event_loop().time() - timestamp < self.ttl:\n                    # Move to end to mark as recently used\n                    self.cache.move_to_end(key)\n                    return value\n                else:\n                    # Item expired, remove it\n                    del self.cache[key]\n            return None\n\n    async def set(self, key: str, value: T) -> None:\n        \"\"\"\n        Set item with given key and value in the cache. Evicts LRU items if necessary.\n        \n        Args:\n            key (str): Key of the item to set.\n            value (T): Value associated with the key.\n        \"\"\"\n        async with self.lock:\n            # Remove expired items\n            current_time = asyncio.get_event_loop().time()\n            keys_to_remove = [k for k, (t, v) in self.cache.items() if t + self.ttl < current_time]\n            for k in keys_to_remove:\n                del self.cache[k]\n\n            # Evict LRU items if necessary\n            while len(self.cache) >= self.max_size:\n                self.cache.popitem(last=False)\n\n            # Add new item with current timestamp\n            self.cache[key] = (current_time, value)\n            await self._persist()\n\n    async def _persist(self) -> None:\n        \"\"\"\n        Persist the cache state to a JSON file.\n        \"\"\"\n        try:\n            with open(self.filename, 'w') as f:\n                json.dump({k: v[1] for k, v in self.cache.items()}, f)\n        except IOError as e:\n            print(f\"Failed to persist cache to {self.filename}: {e}\")\n\n    async def load(self) -> None:\n        \"\"\"\n        Load the cache state from a JSON file.\n        \"\"\"\n        try:\n            if os.path.exists(self.filename):\n                with open(self.filename, 'r') as f:\n                    data = json.load(f)\n                    current_time = asyncio.get_event_loop().time()\n                    self.cache = OrderedDict((k, (current_time - 1, v)) for k, v in data.items())\n        except IOError as e:\n            print(f\"Failed to load cache from {self.filename}: {e}\")\n\n    async def clear(self) -> None:\n        \"\"\"\n        Clear the cache and remove the persistence file.\n        \"\"\"\n        async with self.lock:\n            self.cache.clear()\n            if os.path.exists(self.filename):\n                try:\n                    os.remove(self.filename)\n                except OSError as e:\n                    print(f\"Failed to remove {self.filename}: {e}\")\n\n    def __len__(self) -> int:\n        return len(self.cache)\n\n# Example usage\nasync def main():\n    cache = AsyncTTLCache(max_size=5, ttl=10, filename='cache.json')\n    await cache.load()\n    \n    # Set some items\n    await cache.set('key1', 'value1')\n    await asyncio.sleep(2)\n   ",
+        "reasoning_content": "",
+        "tool_calls": []
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 101,
+    "completion_tokens": 911,
+    "total_tokens": 1012,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  },
+  "stats": {},
+  "system_fingerprint": "rnj-1-instruct"
+}

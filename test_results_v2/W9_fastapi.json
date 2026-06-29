@@ -1,0 +1,29 @@
+{
+  "id": "chatcmpl-y1i1rtfrdao0885ai7jef",
+  "object": "chat.completion",
+  "created": 1782703914,
+  "model": "rnj-1-instruct",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Sure, let's create a simple Todo REST API using FastAPI with CRUD operations, error handling, and an in-memory JSON store. Here is the code:\n\n```python\nfrom fastapi import FastAPI, HTTPException, Depends\nfrom pydantic import BaseModel\nfrom typing import List\n\napp = FastAPI()\n\n# In-memory storage for todos\ntodos_db = {}\n\n# Pydantic model for Todo item\nclass Todo(BaseModel):\n    title: str\n    description: str | None = None\n    completed: bool = False\n\n# Dependency to get the next id\ndef get_next_id():\n    if not todos_db:\n        return 1\n    return max(todos_db.keys()) + 1\n\n@app.get(\"/todos\", response_model=List[Todo])\nasync def list_todos():\n    \"\"\"Get all todos.\"\"\"\n    return [todo for todo in todos_db.values()]\n\n@app.post(\"/todos\", response_model=Todo, status_code=201)\nasync def create_todo(todo: Todo):\n    \"\"\"Create a new todo.\"\"\"\n    todo_id = get_next_id()\n    todos_db[todo_id] = todo\n    return {**todo.dict(), \"id\": todo_id}\n\n@app.get(\"/todos/{todo_id}\", response_model=Todo)\nasync def read_todo(todo_id: int):\n    \"\"\"Get a single todo by id.\"\"\"\n    if todo_id not in todos_db:\n        raise HTTPException(status_code=404, detail=\"Todo not found\")\n    return {**todos_db[todo_id].dict(), \"id\": todo_id}\n\n@app.put(\"/todos/{todo_id}\", response_model=Todo)\nasync def update_todo(todo_id: int, todo_update: Todo):\n    \"\"\"Update a todo.\"\"\"\n    if todo_id not in todos_db:\n        raise HTTPException(status_code=404, detail=\"Todo not found\")\n    todos_db[todo_id] = todo_update\n    return {**todo_update.dict(), \"id\": todo_id}\n\n@app.delete(\"/todos/{todo_id}\", status_code=204)\nasync def delete_todo(todo_id: int):\n    \"\"\"Delete a todo.\"\"\"\n    if todo_id not in todos_db:\n        raise HTTPException(status_code=404, detail=\"Todo not found\")\n    del todos_db[todo_id]\n\n# Middleware example (not used here but can be added for logging or auth)\n@app.middleware(\"http\")\nasync def add_process_time_header(request, call_next):\n    response = await call_next(request)\n    return response\n```\n\nThis code creates a FastAPI application that allows you to manage a list of todos. Each todo has a title, an optional description, and a completion status. The todos are stored in memory as a dictionary for simplicity.\n\nThe API provides the following endpoints:\n- `GET /todos`: Retrieve all todos.\n- `POST /todos`: Create a new todo.\n- `GET /todos/{todo_id}`: Retrieve a single todo by its ID.\n- `PUT /todos/{todo_id}`: Update an existing todo.\n- `DELETE /todos/{todo_id}`: Delete a todo.\n\nError handling is included to return 404 errors when trying to access or modify non-existent todos. The in-memory storage will be reset every time the application restarts, so it's not suitable for production use without additional persistence mechanisms (like a database).",
+        "reasoning_content": "",
+        "tool_calls": []
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 113,
+    "completion_tokens": 673,
+    "total_tokens": 786,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  },
+  "stats": {},
+  "system_fingerprint": "rnj-1-instruct"
+}

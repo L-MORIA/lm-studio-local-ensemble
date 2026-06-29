@@ -1,0 +1,11 @@
+{
+  "model": "qwythos-9b-claude-mythos-5-1m",
+  "label": "W8_qwythos-9b",
+  "load_time_s": 50.2,
+  "cold_total_s": 30.1,
+  "hot_total_s": 242.7,
+  "gen_tok_s_cold": 3330.0,
+  "gen_tok_s_hot": 9.9,
+  "completion_tokens_cold": 333,
+  "chars_cold": 135
+}

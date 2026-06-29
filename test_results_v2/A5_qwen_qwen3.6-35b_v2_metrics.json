@@ -1,0 +1,8 @@
+{
+  "model": "qwen_qwen3.6-35b-a3b",
+  "load_s": 68,
+  "total_s": 331,
+  "tok_s": 18.9,
+  "chars": 6356,
+  "tokens": 6258
+}

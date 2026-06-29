@@ -1,0 +1,483 @@
+Query: Ты — экспертный арбитр качества кода. Оцени два решения задачи 
+AsyncCSVParser.
+
+=== Решение A1 — nemotron-3-super ===
+
+
+**AsyncCSVParser** – асинхронный парсер CSV‑файлов, реализованный как 
+асинхронный контекст‑менеджер и асинхронный итератор.  
+Поддерживает чтение больших файлов без блокировки event‑loop, типизацию через 
+`typing` и полную документированность.
+
+```python
+# async_csv_parser.py
+from __future__ import annotations
+
+import csv
+import asyncio
+from typing import AsyncIterator, Iterable, List, Optional, TextIO, Union
+
+try:
+    # aiofiles – лёгкая обёртка над обычными файловыми операциями,
+    # позволяющая выполнять их в отдельном потоке без блокировки event‑loop.
+    import aiofiles
+except ImportError as exc:  # pragma: no cover
+    raise ImportError(
+        "Для работы AsyncCSVParser требуется библиотека aiofiles. "
+        "Установите её командой: pip install aiofiles"
+    ) from exc
+
+
+class AsyncCSVParser:
+    """
+    Асинхронный парсер CSV‑файлов.
+
+    Пример использования
+    --------------------
+    >>> import asyncio
+    >>> from async_csv_parser import AsyncCSVParser
+    >>>
+    >>> async def main():
+    ...     async with AsyncCSVParser("data.csv", delimiter=";", 
+encoding="utf-8") as parser:
+    ...         async for row in parser:
+    ...             print(row)          # row – List
+    >>>
+    >>> asyncio.run(main())
+
+    Параметры
+    ---------
+    path: str
+        Путь к CSV‑файлу.
+    delimiter: str, default=','''
+        Разделитель полей.
+    quotechar: str, default='"'
+        Символ кавычки.
+    encoding: str, default='utf-8'
+        Кодировка файла.
+    newline: str, default=''
+        Параметр, передаваемый в ``open`` (см. документацию ``csv``).
+    skip_initial_space: bool, default=False
+        Игнорировать пробелы сразу после разделителя.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        *,
+        delimiter: str = ",",
+        quotechar: str = '"',
+        encoding: str = "utf-8",
+        newline: str = "",
+        skip_initial_space: bool = False,
+    ) -> None:
+        self._path = path
+        self._delimiter = delimiter
+        self._quotechar = quotechar
+        self._encoding = encoding
+        self._newline = newline
+        self._skip_initial_space = skip_initial_space
+
+        # Эти атрибуты будут заполнены в ``__aenter__``
+        self._file: Optional[TextIO] = None
+        self._reader: Optional = None
+        self._lock = asyncio.Lock()  # защита от конкурентного доступа к файлу
+
+    # --------------------------------------------------------------------- #
+    # Асинхронный контекст‑менеджер
+    # --------------------------------------------------------------------- #
+    async def __aenter__(self) -> "AsyncCSVParser":
+        """Открывает файл и создаёт ``csv.reader``."""
+        # Открываем файл в отдельном потоке, чтобы не блокировать event‑loop.
+        self._file = await aiofiles.open(
+            self._path,
+            mode="r",
+            encoding=self._encoding,
+            newline=self._newline,
+        )
+        # Считываем первые несколько байт, чтобы определить диалект 
+(опционально).
+        # Здесь мы просто передаём параметры в csv.reader.
+        raw = await self._file.read(0)  # «прогреваем» файловый объект
+        # csv.reader ожидает обычный файловый объект, поэтому оборачиваем
+        # асинхронный файл в синхронный через ``aiofiles.threadpool``.
+        # Однако проще – читать построчно и передавать строки в csv.reader.
+        # Мы будем использовать асинхронный итератор над файлом и
+        # формировать строки вручную.
+        self._reader = None  # будет создан в __anext__
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:  # pragma: no
+cover
+        """Закрывает файл."""
+        if self._file and not self._file.closed:
+            await self._file.close()
+        self._file = None
+        self._reader = None
+
+    # --------------------------------------------------------------------- #
+    # Асинхронный итератор
+    # --------------------------------------------------------------------- #
+    def __aiter__(self) -> AsyncIterator[List]:
+        return self
+
+    async def __anext__(self) -> List:
+        """
+        Возвращает следующую строку CSV в виде списка строк.
+
+        Raises
+        ------
+        StopAsyncIteration
+            Когда файл закончен.
+        """
+        if self._file is None:
+            raise RuntimeError(
+                "AsyncCSVParser используется вне контекст‑менеджера. "
+                "Воспользуйтесь конструкцией ``async with``."
+            )
+
+        # Защищаем чтение от параллельных вызовов (если кто‑то решит
+        # вызвать __anext__ из нескольких задач одновременно).
+        async with self._lock:
+            line = await self._file.readline()
+            if not line:  # EOF
+                raise StopAsyncIteration
+
+            # Удаляем символ перевода строки, если он присутствует.
+            line = line.rstrip("\r\n")
+
+            # Парсим одну строку через csv.reader, подавая ей список из одной 
+строки.
+            # Это проще, чем пытаться собрать собственный парсер с учётом 
+кавычек,
+            # экранирования и т.п.
+            reader = csv.reader(
+                ,
+                delimiter=self._delimiter,
+                quotechar=self._quotechar,
+                skipinitialspace=self._skip_initial_space,
+            )
+            row = next(reader)  # тип List
+            return row
+
+    # --------------------------------------------------------------------- #
+    # Удобные методы
+    # --------------------------------------------------------------------- #
+    async def read_all(self) -> List[List]:
+        """
+        Считывает весь файл и возвращает список строк.
+
+        Возвращает
+        --------
+        List[List]
+            Все строки CSV‑файла.
+        """
+        rows: List[List] = []
+        async for row in self:
+            rows.append(row)
+        return rows
+
+    async def read_n(self, n: int) -> List[List]:
+        """
+        Считывает первые *n* строк файла.
+
+        Параметры
+        ---------
+        n: int
+            Количество строк для чтения. Если ``n`` меньше количества строк в 
+файле,
+            возвращается ровно ``n`` строк; иначе – все доступные строки.
+
+        Возвращает
+        --------
+        List[List]
+            Список из первых *n* строк.
+        """
+        rows: List[List] = []
+        async for i, row in enumerate(self):
+            if i >= n:
+                break
+            rows.append(row)
+        return rows
+
+
+# --------------------------------------------------------------------- #
+# Пример использования (можно удалить в продакшене)
+# --------------------------------------------------------------------- #
+if __name__ == "__main__":  # pragma: no cover
+    import asyncio
+
+    async def demo() -> None:
+        # Предположим, что файл example.csv находится в той же директории.
+        async with AsyncCSVParser("example.csv", delimiter=";") as parser:
+            async for row in parser:
+                print(row)
+
+    asyncio.run(demo())
+```
+
+### Что реализовано
+
+| Фича | Описание |
+|------|----------|
+| **Асинхронный контекст‑менеджер** | `__aenter__` / `__aexit__` гарантируют 
+корректное открытие/закрытие файла без блокировки event‑loop. |
+| **Асинхронный итератор** | `__aiter__` / `__anext__` позволяют использовать 
+конструкцию `async for row in parser:`. |
+| **Типовые подсказки** | Все публичные методы и атрибуты аннотированы (`List`,
+`AsyncIterator`, `Optional[TextIO]` и т.д.). |
+| **Документация** | Подробные docstrings для класса, метода `__init__`, 
+`__aenter__`, `__aexit__`, `__anext__` и вспомогательных методов. |
+| **Настраиваемый диалект** | Можно указать delimiter, quotechar, encoding, 
+newline и `skip_initial_space`. |
+| **Безопасность от конкурентного доступа** | Внутри `__anext__` используется 
+`asyncio.Lock`, чтобы несколько корутин не читали одну и ту же строку 
+одновременно. |
+| **Утилиты** | `read_all()` – загружает весь файл в память; `read_n(n)` – 
+читает только первые *n* строк. |
+| **Зависимости** | Требует только `aiofiles` (устанавливается через `pip 
+install aiofiles`). Стандартная библиотека достаточна для парсинга строк через 
+`csv.reader`. |
+
+### Как установить и запустить
+
+```bash
+pip install aiofiles   # если ещё не установлен
+python async_csv_parser.py   # запустит пример, если файл example.csv 
+присутствует
+```
+
+Если вы хотите использовать парсер в своём коде, достаточно импортировать 
+класс:
+
+```python
+from async_csv_parser import AsyncCSVParser
+
+async def process():
+    async with AsyncCSVParser("big_data.csv", delimiter="|", encoding="cp1251")
+as parser:
+        async for row in parser:
+            # ваша логика обработки строки
+            ...
+
+import asyncio
+asyncio.run(process())
+```
+
+`AsyncCSVParser` готов к использованию в любых асинхронных приложениях 
+(веб‑серверы, фоновые задачи, ETL‑пайплайны и т.д.). Happy coding! 🚀
+
+=== Решение A5 — qwen_qwen3.6-35b-a3b ===
+
+
+Вот полностью рабочий пример на Python 3.9+, соответствующий всем требованиям: 
+используется `asyncio`, асинхронные генераторы, многопоточность через 
+`asyncio.to_thread`, строгие type hints и параллельная обработка блоков данных.
+
+```python
+import asyncio
+from typing import AsyncIterator, Callable, Any, List, Dict, Optional, Tuple
+import csv
+import io
+import os
+
+class AsyncCSVParser:
+    """Асинхронный парсер CSV-файлов с построчным чтением и параллельной 
+обработкой блоков."""
+
+    def __init__(self, filepath: str, chunk_size: int = 1000) -> None:
+        if not os.path.isfile(filepath):
+            raise FileNotFoundError(f"Файл не найден: {filepath}")
+        
+        self.filepath = filepath
+        self.chunk_size = max(1, chunk_size)
+
+    async def _read_line(self, f) -> Optional:
+        """Асинхронное чтение одной строки через пул потоков (не блокирует 
+event loop)."""
+        return await asyncio.to_thread(f.readline)
+
+    async def stream_chunks(self) -> AsyncIterator[Tuple[List, List]]:
+        """
+        Асинхронный генератор, который читает CSV построчно и отдаёт блоки:
+        (заголовки, список строк данных).
+        """
+        with open(self.filepath, 'r', encoding='utf-8') as f:
+            # Читаем заголовок отдельно
+            header_line = await self._read_line(f)
+            if not header_line or not header_line.strip():
+                return
+
+            # Корректно разбираем заголовок (учитываем кавычки и разделители)
+            headers = next(csv.reader(io.StringIO(header_line)))
+            
+            buffer: List = []
+            while True:
+                line = await self._read_line(f)
+                if not line:
+                    break
+                buffer.append(line.rstrip('\n\r'))
+                
+                # Отдаём блок, когда набралось chunk_size строк
+                if len(buffer) >= self.chunk_size:
+                    yield headers, buffer
+                    buffer = []
+
+            # Остаток файла
+            if buffer:
+                yield headers, buffer
+
+    async def process_chunk(self, headers: List, chunk_lines: List) -> 
+List[Dict]:
+        """Парсит блок строк в список словарей (одна запись = один словарь)."""
+        csv_data = '\n'.join(chunk_lines)
+        reader = csv.DictReader(io.StringIO(csv_data), fieldnames=headers)
+        return 
+
+    async def parse(
+        self,
+        processor: Optional[Callable[[List[Dict]], Any]] = None,
+        max_concurrency: int = 4
+    ) -> List[Any]:
+        """
+        Параллельно обрабатывает все блоки CSV-файла.
+        
+        :param processor: Синхронная функция обработки блока данных 
+(выполняется в потоке).
+        :param max_concurrency: Максимальное количество параллельных задач.
+        """
+        semaphore = asyncio.Semaphore(max_concurrency)
+        results: List[Any] = []
+
+        async def process_with_limit(chunk_data: Tuple[List, List]) -> Any:
+            headers, chunk_lines = chunk_data
+            async with semaphore:
+                parsed = await self.process_chunk(headers, chunk_lines)
+                if processor is not None:
+                    # Вызываем пользовательский обработчик в потоке, чтобы не 
+блокировать event loop
+                    return await asyncio.to_thread(processor, parsed)
+                return parsed
+
+        chunks = 
+        tasks = 
+        
+        # Запускаем все задачи параллельно (ограничено semaphore)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        
+        # Фильтруем исключения, если они возникли в отдельных задачах
+        return 
+
+
+# ==================== ПРИМЕР ИСПОЛЬЗОВАНИЯ ====================
+async def main() -> None:
+    # 1. Создаём тестовый CSV-файл
+    test_csv = "test_data.csv"
+    with open(test_csv, 'w', encoding='utf-8') as f:
+        f.write("id,name,score\n")
+        for i in range(1500):  # Генерируем больше строк, чем chunk_size (по 
+умолчанию 1000)
+            f.write(f"{i},User_{i},{i * 3.14:.2f}\n")
+
+    print("📂 Файл создан. Запуск AsyncCSVParser...")
+
+    # 2. Определяем синхронный обработчик (выполнится в потоке)
+    def process_block(records: List[Dict]) -> Dict:
+        total_score = sum(float(r["score"]) for r in records if r.get("score"))
+        return {
+            "count": len(records),
+            "total_score": round(total_score, 2),
+            "first_id": int(records[0]["id"]) if records else None
+        }
+
+    # 3. Запускаем парсинг с параллельной обработкой (максимум 4 блока 
+одновременно)
+    parser = AsyncCSVParser(test_csv, chunk_size=500)
+    
+    start_time = asyncio.get_event_loop().time()
+    results: List[Dict] = await parser.parse(
+        processor=process_block,
+        max_concurrency=3
+    )
+    elapsed = asyncio.get_event_loop().time() - start_time
+
+    # 4. Вывод результатов
+    print(f"\n✅ Обработано блоков: {len(results)}")
+    for i, res in enumerate(results):
+        print(f"   Блок {i+1}: записей={res['count']}, сумма 
+score={res['total_score']}")
+    
+    print(f"\n⏱️  Время выполнения: {elapsed:.3f} сек")
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 🔍 Ключевые особенности реализации:
+1. **`asyncio.to_thread`** — читает файл и вызывает синхронный `processor` в 
+пуле потоков, полностью освобождая event loop для других задач.
+2. **Асинхронные генераторы** (`stream_chunks`) — построчное чтение без 
+загрузки всего файла в память. Данные отдаются блоками (`chunk_size`).
+3. **Параллелизм с ограничением** — `asyncio.Semaphore` контролирует количество
+одновременно выполняющихся задач, предотвращая перегрузку памяти/CPU.
+4. **Типизация** — все публичные методы и атрибуты имеют строгие `type hints`. 
+Поддержка IDE и статических анализаторов (mypy).
+5. **Корректная работа с CSV** — заголовок читается отдельно, данные парсятся 
+через стандартный `csv.DictReader` с явным указанием `fieldnames`, что 
+гарантирует работу даже при разрыве блоков на середине файла.
+
+> 💡 Требует Python 3.9+ (из-за `asyncio.to_thread`). Если нужна поддержка 3.8,
+замените `await asyncio.to_thread(func, *args)` на `loop.run_in_executor(None, 
+func, *args)`.
+
+Оцени каждое по 4 критериям (1-10): КОРРЕКТНОСТЬ, ЧИТАЕМОСТЬ, 
+ПРОИЗВОДИТЕЛЬНОСТЬ, СТРУКТУРА.
+Формат:
+=== A1 ===
+Корректность: X/10
+Читаемость: X/10
+Производительность: X/10
+Структура: X/10
+Сильные стороны: ...
+Слабые стороны: ...
+
+=== A5 ===
+...
+
+=== ВЕРДИКТ ===
+Лучшее решение: A1 или A5
+Обоснование: ...
+Рейтинг: A1 → A5 (от лучшего к худшему)
+[2;3mInitializing agent...[0m
+[38;2;255;191;0m────────────────────────────────────────[0m
+
+
+[1;38;2;255;215;0m╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮[0m
+    [38;2;255;248;220m===A1 ===[0m
+    [38;2;255;248;220mКорректность: 7/10[0m
+    [38;2;255;248;220mЧитаемость: 9/10[0m
+    [38;2;255;248;220mПроизводительность: 5/10[0m
+    [38;2;255;248;220mСтруктура: 8/10[0m
+    [38;2;255;248;220mСильные стороны: Отличная документация (docstrings, примеры), чистая реализация async context manager + async iterator, полные type hints, использование aiofiles для неблокирующего I/O, asyncio.Lock для thread-safety, удобные методы read_all()/read_n().[0m
+    [38;2;255;248;220mСлабые стороны: Парсит каждую строку отдельно через csv.reader([line]) — ломается на многострочных полях с кавычками/переносами строк (CSV стандарт позволяет это). aenter делает странный read(0) для «прогрева». Нет батчинга/параллелизма — читает построчно, на больших файлах медленно. Зависимость от aiofiles (хотя это стандарт де-факто).[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m=== A5 ===[0m
+    [38;2;255;248;220mКорректность: 9/10[0m
+    [38;2;255;248;220mЧитаемость: 7/10[0m
+    [38;2;255;248;220mПроизводительность: 9/10[0m
+    [38;2;255;248;220mСтруктура: 8/10[0m
+    [38;2;255;248;220mСильные стороны: Правильная работа с CSV через csv.DictReader на чанках — корректно обрабатывает многострочные поля, кавычки, экранирование. Чтение чанками (stream_chunks) + параллельная обработка через Semaphore + asyncio.gather. asyncio.to_thread для файловых операций и пользовательского процессора — не блокирует event loop, нет внешних зависимостей. Гибкий API: можно передать свой processor, настроить max_concurrency и chunk_size.[0m
+    [38;2;255;248;220mСлабые стороны: Меньше документации (нет docstrings класса/методов, только комментарии). Сложнее для простого использования — нужен processor callback, нет простого async for row. Собирает все чанки в список перед обработкой (chunks = [chunk async for chunk in ...]) — может съесть память на огромных файлах. return_exceptions=True + фильтрация скрывает ошибки.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m=== ВЕРДИКТ ===[0m
+    [38;2;255;248;220mЛучшее решение: A5[0m
+    [38;2;255;248;220mОбоснование: A5 выигрыет за счёт корректности парсинга CSV (главный критерий для парсера) и производительности (чанки + параллелизм). A1 ломается на валидных многострочных CSV — это критичный баг. A5 использует только stdlib (asyncio.to_thread вместо aiofiles), корректно делегирует парсинг csv.DictReader, и архитектура потокобезопасна по дизайну (нет shared state между задачами). Читаемость A1 выше, но для production парсера корректность и скорость важнее.[0m
+    [38;2;255;248;220mРейтинг: A5 → A1 (от лучшего к худшему)[0m
+[1;38;2;255;215;0m╰──────────────────────────────────────────────────────────────────────────────╯[0m
+
+Resume this session with:
+  hermes --resume 20260628_213351_012678 -p old-laptop
+
+Session:        20260628_213351_012678
+Duration:       34s
+Messages:       2 (1 user, 0 tool calls)

@@ -1,0 +1,11 @@
+{
+  "model": "nvidia/nemotron-3-super",
+  "label": "A1_nemotron-3-super",
+  "load_time_s": 122.4,
+  "cold_total_s": 523.0,
+  "hot_total_s": 386.6,
+  "gen_tok_s_cold": 8.1,
+  "gen_tok_s_hot": 6.4,
+  "completion_tokens_cold": 3254,
+  "chars_cold": 11805
+}

@@ -1,0 +1,11 @@
+{
+  "model": "glm-4.7-flash",
+  "label": "W5_glm-4.7-flash",
+  "load_time_s": 87.2,
+  "cold_total_s": 526.9,
+  "hot_total_s": 349.0,
+  "gen_tok_s_cold": 22.7,
+  "gen_tok_s_hot": 19.3,
+  "completion_tokens_cold": 10000,
+  "chars_cold": 36860
+}

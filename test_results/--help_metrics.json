@@ -1,0 +1,11 @@
+{
+  "model": "--help",
+  "label": "--help",
+  "load_time_s": 0.3,
+  "cold_total_s": 0,
+  "hot_total_s": 0,
+  "gen_tok_s_cold": 0,
+  "gen_tok_s_hot": 0,
+  "completion_tokens_cold": 0,
+  "chars_cold": 0
+}

@@ -1,0 +1,182 @@
+Query: Ты — экспертный арбитр качества Python кода.
+
+Оцени представленный код AsyncCSVParser по 4 критериям (1-10):
+КОРРЕКТНОСТЬ — работает ли код? Есть ли ошибки?
+ЧИТАЕМОСТЬ — понятный ли код? Docstrings, нейминг?
+ПРОИЗВОДИТЕЛЬНОСТЬ — оптимальные алгоритмы? Асинхронность?
+СТРУКТУРА — правильная архитектура? Разделение ответственности?
+
+Код:
+from __future__ import annotations
+
+import csv
+import io
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Type, Union
+
+import aiofiles
+
+
+class CSVParserError(Exception):
+    """Базовое исключение для парсера."""
+
+
+class EncodingError(CSVParserError):
+    """Ошибка кодировки файла."""
+
+
+class EmptyRowError(CSVParserError):
+    """Обнаружена пустая строка в данных."""
+
+
+class ValidationError(CSVParserError):
+    """Ошибка валидации типа данных."""
+
+    def __init__(self, row_number: int, column_name: str, value: Any, 
+expected_type: Type[Any]) -> None:
+        self.row_number = row_number
+        self.column_name = column_name
+        self.value = value
+        self.expected_type = expected_type
+        super().__init__(
+            f"Row {row_number}, column '{column_name}': "
+            f"expected type {expected_type.__name__}, got invalid value: 
+{repr(value)}"
+        )
+
+
+class SchemaError(CSVParserError):
+    """Ошибка несоответствия схемы и заголовка CSV."""
+
+    def __init__(self, expected: Mapping[str, Type[Any]], actual: List) -> 
+None:
+        self.expected = dict(expected)
+        self.actual = actual
+        super().__init__(f"Schema columns {list(expected.keys())} do not match 
+CSV headers {actual}")
+
+
+class AsyncCSVParser:
+    """Асинхронный парсер CSV с валидацией по схеме типов."""
+
+    def __init__(self, schema: Mapping[str, Type[Any]], encoding: str = 
+"utf-8", delimiter: str = ",") -> None:
+        self.schema = dict(schema)
+        self.encoding = encoding
+        self.delimiter = delimiter
+
+    async def parse(self, file_path: Union) -> List[Dict]:
+        try:
+            async with aiofiles.open(file_path, mode="r", 
+encoding=self.encoding) as f:
+                content = await f.read()
+        except UnicodeDecodeError as e:
+            raise EncodingError(f"Failed to decode file '{file_path}' with 
+encoding '{self.encoding}': {e}") from e
+        except FileNotFoundError as e:
+            raise CSVParserError(f"File not found: {file_path}") from e
+
+        reader = csv.DictReader(io.StringIO(content), delimiter=self.delimiter)
+
+        if not reader.fieldnames:
+            return []
+
+        expected_cols = set(self.schema.keys())
+        actual_cols = set(reader.fieldnames)
+        if not expected_cols.issubset(actual_cols):
+            missing = expected_cols - actual_cols
+            raise SchemaError(expected=self.schema, 
+actual=list(reader.fieldnames))
+
+        results: List[Dict] = []
+        for row_num, row in enumerate(reader, start=2):  # строка 1 — заголовок
+            if not any(row.values()):
+                raise EmptyRowError(f"Empty row detected at line {row_num}")
+
+            validated_row: Dict = {}
+            for col_name, value in row.items():
+                if col_name not in self.schema:
+                    continue  # Игнорируем колонки, отсутствующие в схеме
+
+                expected_type = self.schema
+                try:
+                    if expected_type is str:
+                        validated_row = value.strip() if isinstance(value, str)
+else value
+                    elif expected_type is int:
+                        validated_row = int(value)
+                    elif expected_type is float:
+                        validated_row = float(value)
+                    elif expected_type is bool:
+                        val_lower = value.strip().lower() if isinstance(value, 
+str) else value
+                        if val_lower in ("true", "1", "yes"):
+                            validated_row = True
+                        elif val_lower in ("false", "0", "no"):
+                            validated_row = False
+                        else:
+                            raise ValueError(f"Cannot convert '{value}' to 
+bool")
+                    else:
+                        if value == "":
+                            validated_row = None
+                        else:
+                            validated_row = expected_type(value)
+                except (ValueError, TypeError) as e:
+                    raise ValidationError(
+                        row_number=row_num,
+                        column_name=col_name,
+                        value=value,
+                        expected_type=expected_type
+                    ) from e
+
+            results.append(validated_row)
+
+        return results
+
+Формат ответа:
+Корректность: X/10
+Читаемость: X/10
+Производительность: X/10
+Структура: X/10
+Сильные стороны: ...
+Слабые стороны: ...
+Общая оценка: X/40
+Вердикт: ...
+[2;3mInitializing agent...[0m
+[38;2;255;191;0m────────────────────────────────────────[0m
+
+
+[1;38;2;255;215;0m╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮[0m
+    [38;2;255;248;220mКорректность: 7/10[0m
+    [38;2;255;248;220mЧитаемость: 8/10[0m
+    [38;2;255;248;220mПроизводительность: 5/10[0m
+    [38;2;255;248;220mСтруктура: 7/10[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСильные стороны:[0m
+    [38;2;255;248;220m- Чёткая иерархия исключений с информативными сообщениями (row_number, column_name, expected_type)[0m
+    [38;2;255;248;220m- Полная типизация (type hints) и docstrings на русском — понятно команде[0m
+    [38;2;255;248;220m- Валидация схемы против заголовков CSV до начала парсинга (fail-fast)[0m
+    [38;2;255;248;220m- Поддержка базовых типов (str, int, float, bool) + fallback на конструктор типа[0m
+    [38;2;255;248;220m- Игнорирование лишних колонок в CSV — гибкость для расширения данных[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mСлабые стороны:[0m
+    [38;2;255;248;220m1. Память: await f.read() загружает весь файл в RAM — не подходит для больших CSV (гигабайты). Нет стриминга.[0m
+    [38;2;255;248;220m2. Пустые значения: пустая строка "" для int/float вызовет ValueError — нет опции nullable/default для колонок.[0m
+    [38;2;255;248;220m3. Синхронный парсинг после чтения: csv.DictReader(io.StringIO(content)) блокирует event loop на CPU-bound работе.[0m
+    [38;2;255;248;220m4. Bool-конвертация: принимает только жёсткий набор строк; нет поддержки "on"/"off", "y"/"n" и т.д.[0m
+    [38;2;255;248;220m5. Кастомные типы: expected_type(value) требует, чтобы конструктор принимал str — нет хука для кастомных парсеров (например, datetime.fromisoformat).[0m
+    [38;2;255;248;220m6. EmptyRowError: срабатывает если ВСЕ значения falsy — строка с id=1, name="" пройдёт, а может быть невалидной.[0m
+    [38;2;255;248;220m7. Нет обработки BOM (utf-8-sig) — частая проблема с Excel-выгрузками.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mОбщая оценка: 27/40[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mВердикт: Код рабочий для небольших/средних файлов с известной схемой, но не production-ready для больших данных без доработки: добавить асинхронный стриминг (aiocsv или чанковое чтение), опции nullable/default в схеме, регистрацию кастомных конвертеров, поддержку BOM. Для текущих задач (до ~100 МБ) — приемлемо с оговорками.[0m
+[1;38;2;255;215;0m╰──────────────────────────────────────────────────────────────────────────────╯[0m
+
+Resume this session with:
+  hermes --resume 20260628_225930_be9c2a -p old-laptop
+
+Session:        20260628_225930_be9c2a
+Duration:       56s
+Messages:       2 (1 user, 0 tool calls)

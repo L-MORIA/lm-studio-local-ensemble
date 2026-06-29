@@ -1,0 +1,8 @@
+{
+  "model": "nemotron-3-super",
+  "load_s": 81,
+  "total_s": 371,
+  "tok_s": 6.4,
+  "chars": 8893,
+  "tokens": 2356
+}

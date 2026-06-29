@@ -1,0 +1,311 @@
+Query: Только оценки. Никакого кода. Оцени 5 решений AsyncTTLCache по 4 
+критериям. Формат строго одной строкой на модель.
+
+W4 qwen3.6-claude4.7:
+
+
+# AsyncTTLCache — полный реализация
+
+```python
+"""
+AsyncTTLCache — асинхронный кэш с TTL, LRU-эвикцией и JSON-persist.
+
+Поддерживает:
+  • Асинхронные get/set/delete/clear
+  • Автоматическую инвалидацию по TTL (lazy + periodic cleanup)
+  • LRU eviction при превышении max_size
+  • Персистентность в JSON-файл с атомарной записью
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Generic, Optional, TypeVar
+
+
+T = TypeVar("T")
+
+
+@dataclass(slots=True)
+class CacheEntry(Generic[T]):
+    """Внутреннее представление элемента кэша."""
+
+    value: T
+    created_at: float  # timestamp создания
+    ttl: float         # время жизни в секундах (0 = бессрочно)
+    access_count: int = field(default=0, init=False)
+
+
+class CacheError(Exception):
+    """Базовое исключение кэша."""
+
+    pass
+
+
+class CacheMiss(CacheError):
+    """Ключ отсутствует или истёк TTL."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"Cache miss for key: {key!r}")
+
+
+class CacheFull(CacheError):
+    """Превышен лимит max_size (не должно происходить при корректной LRU)."""
+
+    pass
+
+
+class PersistError(CacheError):
+    """Ошибка сохранения/загрузки JSON."""
+
+    def __init__(self, path: str, original_exc: Exception) -> None:
+        self.path = path
+        self.original_exc = original_exc
+        super().__init__(f"Persist error at {path
+
+W5 A5-qwen3.6-35b:
+
+
+# AsyncTTLCache — Полный асинхронный кэш с TTL, LRU и JSON-persist
+
+```python
+"""
+AsyncTTLCache — асинхронный кэш с поддержкой TTL, LRU-эвикции и персистентности
+в JSON.
+
+Поддерживает:
+  - Асинхронные get/set/delete операции (asyncio.Lock для потокобезопасности)
+  - TTL (Time-To-Live) — глобальный или на ключ
+  - LRU eviction при превышении max_size
+  - Сохранение/загрузку состояния в JSON-файл
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Generic, Iterator, List, Optional, Tuple, TypeVar
+
+T = TypeVar("T")
+
+
+@dataclass(slots=True)
+class _CacheEntry(Generic[T]):
+    """Внутренняя запись кэша."""
+    value: T
+    expires_at: float  # timestamp, когда запись истекает
+    created_at: float  # timestamp создания (для LRU)
+
+    @property
+    def is_expired(self) -> bool:
+        return time.monotonic() >= self.expires_at
+
+
+class CacheError(Exception):
+    """Базовое исключение кэша."""
+
+
+class CachePersistenceError(CacheError):
+    """Ошибка при сохранении/загрузке из файла."""
+
+
+class AsyncTTLCache(Generic[T]):
+    """Асинхронный кэш с TTL, LRU-эвикцией и JSON-persist.
+
+    Args:
+        max_size: Максимальное количество записей в кэше (0 = без лимита).
+                  При превышении наименее недавно использованные записи 
+удаляются.
+        ttl: Время жизни записи в секундах по умолчанию. None = бессрочно.
+             Можно переопределить
+
+W2 nemotron-3-nano-30b:
+
+**Полный, готовый к использованию модуль `async_ttl_cache.py`**
+
+```python
+"""
+async_ttl_cache.py
+
+Асинхронный кеш с поддержкой:
+* TTL (time‑to‑live) для каждой записи;
+* LRU‑эвикции при переполнении ёмкости;
+* Постоянного хранилища в JSON‑файле.
+
+Класс: AsyncTTLCache
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any, Dict, Generic, Iterable, Optional, Union
+
+# --------------------------------------------------------------------------- #
+#  Внутренний узел‑элемент LRU‑списка
+# --------------------------------------------------------------------------- #
+class _Node(Generic[Any]):
+    """Элемент связанного списка, хранящий ключ, значение и время истечения."""
+
+    __slots__ = ("key", "value", "expire_at", "prev", "next")
+
+    def __init__(self, key: Any, value: Any, expire_at: Optional) -> None:
+        self.key: Any = key
+        self.value: Any = value
+        self.expire_at: Optional = expire_at   # время в секундах (time.time())
+        self.prev: Optional[_Node] = None
+        self.next: Optional[_Node] = None
+
+
+# --------------------------------------------------------------------------- #
+#  Асинхронный кеш
+# --------------------------------------------------------------------------- #
+class AsyncTTLCache(Generic[Any]):
+    """
+    Асинхронный кэш с поддержкой TTL, LRU‑эвикции и сохранения/загрузки в JSON.
+
+    Параметры конструктора
+    ----------------------
+    maxsize: int
+ 
+
+W1 qwen3-coder-next:
+Вот полная реализация асинхронного кэша `AsyncTTLCache` на Python с поддержкой:
+
+- **TTL** (time-to-live) — автоматическое удаление устаревших записей  
+- **LRU эвикция** — при превышении максимального размера удаляется 
+least-recently-used элемент  
+- **Persist в JSON** — сохранение/загрузка состояния кэша  
+- **Type hints**, **docstrings**, **обработка ошибок**
+
+```python
+import asyncio
+import json
+import os
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Optional, Union
+
+
+@dataclass
+class CacheEntry:
+    """Представляет запись в кэше с данными и метаданными."""
+    value: Any
+    expires_at: float  # timestamp (seconds since epoch)
+    last_accessed: float = field(default_factory=time.time)
+
+    def touch(self) -> None:
+        """Обновляет время последнего доступа."""
+        self.last_accessed = time.time()
+
+
+class AsyncTTLCache:
+    """
+    Асинхронный кэш с поддержкой TTL, LRU-эвикции и персистентности в JSON.
+
+    Потокобезопасность: реализована через `asyncio.Lock`, поэтому безопасно
+    использовать из асинхронного кода (но не из нескольких потоков 
+одновременно).
+
+    Пример использования:
+        cache = AsyncTTLCache(max_size=100, ttl=3600, 
+persist_path="cache.json")
+        await cache.set("key", "value")  # сохраняется на 1 час
+        value = await cache.get("key")
+        await cache.close()  # сохраняет кэш в JSON при завершении
+    """
+
+    def __init__(
+        se
+
+W9 rnj-1-instruct:
+Below is a complete implementation of an asynchronous TTL cache with LRU 
+eviction policy and persistence to JSON file in Python. 
+The `AsyncTTLCache` class uses `asyncio` for asynchronous operations.
+
+```python
+import asyncio
+import json
+import os
+from collections import OrderedDict
+from typing import Any, Dict, Optional, TypeVar
+
+T = TypeVar('T')
+
+class AsyncTTLCache:
+    """
+    Asynchronous TTL Cache with LRU eviction policy and JSON persistence.
+    
+    Args:
+        max_size (int): Maximum number of items to store in the cache.
+        ttl (int): Time-to-live for each item in seconds.
+        filename (str): Filename to persist the cache state.
+    """
+
+    def __init__(self, max_size: int = 128, ttl: int = 3600, filename: str = 
+'cache.json'):
+        self.max_size = max_size
+        self.ttl = ttl
+        self.filename = filename
+        self.cache: OrderedDict = OrderedDict()
+        self.lock = asyncio.Lock()
+
+    async def get(self, key: str) -> Optional[T]:
+        """
+        Retrieve item from the cache with given key. Returns None if not found 
+or expired.
+        
+        Args:
+            key (str): Key of the item to retrieve.
+
+        Returns:
+            T: The value associated with the key, or None if not found or 
+expired.
+        """
+        async with self.lock:
+            if key in self.cache:
+                # Check TTL
+                timestamp, value = self.cache
+                if asyncio.get_event_loop().time() - timestamp < self.ttl
+
+Формат ответа (только таблица):
+W4 | Корр X/10 | Чит X/10 | Произв X/10 | Струк X/10 | Сильные: ... | Слабые: 
+...
+W5 | ...
+Лучшее: WX
+Рейтинг: ...
+[2;3mInitializing agent...[0m
+[38;2;255;191;0m────────────────────────────────────────[0m
+
+
+[1;38;2;255;215;0m╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮[0m
+    [38;2;255;248;220mW4 | Корр 9/10 | Чит 9/10 | Произв 8/10 | Струк 9/10 | Сильные: полные кастомные исключения, atomic write, lazy+periodic TTL cleanup, slots, отличные docstrings, Generic | Слабые: периодический cleanup может добавить нагрузку[0m
+    [38;2;255;248;220mW5 | Корр 8/10 | Чит 8/10 | Произв 8/10 | Струк 8/10 | Сильные: expires_at + is_expired property, чистая архитектура, Generic, Lock | Слабые: менее гибкий TTL (нет per-key override видно), меньше деталей в docstrings[0m
+    [38;2;255;248;220mW2 | Корр 8/10 | Чит 7/10 | Произв 9/10 | Струк 8/10 | Сильные: ручной doubly-linked list для O(1) LRU, slots, полная типизация | Слабые: сложнее поддержка, больше boilerplate, выше риск багов в linked list[0m
+    [38;2;255;248;220mW1 | Корр 8/10 | Чит 8/10 | Произв 7/10 | Струк 8/10 | Сильные: OrderedDict упрощает LRU, touch() метод, понятный пример использования | Слабые: OrderedDict менее эффективен для больших кэшей, нет периодического cleanup[0m
+    [38;2;255;248;220mW9 | Корр 6/10 | Чит 7/10 | Произв 6/10 | Струк 6/10 | Сильные: минималистичный, понятный базовый каркас | Слабые: код обрывается, нет кастомных исключений, простой TTL без cleanup, нет atomic write[0m
+    [38;2;255;248;220mЛучшее: W4[0m
+    [38;2;255;248;220mРейтинг: W4 > W5 > W2 > W1 > W9[0m
+[1;38;2;255;215;0m╰──────────────────────────────────────────────────────────────────────────────╯[0m
+
+Resume this session with:
+  hermes --resume 20260629_171836_20ce06 -p old-laptop
+
+Session:        20260629_171836_20ce06
+Duration:       1m 9s
+Messages:       2 (1 user, 0 tool calls)

@@ -1,0 +1,11 @@
+{
+  "model": "mistral-small-4-119b-2603-ud",
+  "label": "A6_mistral-small-4-119b",
+  "load_time_s": 54.2,
+  "cold_total_s": 692.1,
+  "hot_total_s": 795.2,
+  "gen_tok_s_cold": 2.5,
+  "gen_tok_s_hot": 2.3,
+  "completion_tokens_cold": 1617,
+  "chars_cold": 6664
+}

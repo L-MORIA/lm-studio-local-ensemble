@@ -1,0 +1,29 @@
+{
+  "id": "chatcmpl-50x44usaoe2wpa5ikqntfs",
+  "object": "chat.completion",
+  "created": 1782706382,
+  "model": "rnj-1-instruct",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "```python\nimport asyncio\nfrom typing import Any, Callable, Coroutine, List, Optional\n\n\nclass AsyncWorkerPool:\n    \"\"\"\n    Asynchronous worker pool for parallel task execution.\n    \n    Args:\n        num_workers (int): Number of workers in the pool.\n        queue (asyncio.Queue): Queue containing tasks to be processed.\n    \"\"\"\n\n    def __init__(self, num_workers: int, queue: asyncio.Queue):\n        self.num_workers = num_workers\n        self.queue = queue\n        self.workers: List[Optional[asyncio.Task]] = [None] * num_workers\n\n    async def _worker(self, worker_id: int) -> None:\n        \"\"\"\n        Worker coroutine that processes tasks from the queue.\n        \n        Args:\n            worker_id (int): Unique identifier of the worker.\n        \"\"\"\n        while True:\n            task: Optional[Callable[..., Coroutine[Any, Any, Any]]] = await self.queue.get()\n            if task is None:\n                # Graceful shutdown signal\n                break\n            try:\n                result = await task()\n                print(f\"Worker {worker_id} completed task with result: {result}\")\n            except Exception as e:\n                print(f\"Error in Worker {worker_id}: {e}\")\n            finally:\n                self.queue.task_done()\n\n    async def start(self) -> None:\n        \"\"\"\n        Start the worker pool.\n        \"\"\"\n        for i in range(self.num_workers):\n            self.workers[i] = asyncio.create_task(self._worker(i))\n\n    async def shutdown(self) -> None:\n        \"\"\"\n        Gracefully shut down the worker pool.\n        \"\"\"\n        # Signal workers to stop\n        for _ in range(self.num_workers):\n            await self.queue.put(None)\n        # Wait for all tasks to complete\n        await self.queue.join()\n        # Cancel remaining tasks\n        for worker in self.workers:\n            if worker is not None and not worker.done():\n                worker.cancel()\n        # Await completion of all workers\n        for i, worker in enumerate(self.workers):\n            if worker is not None:\n                try:\n                    await worker\n                except asyncio.CancelledError:\n                    print(f\"Worker {i} was cancelled\")\n\n\n# Example usage:\nasync def example_task(id: int) -> str:\n    \"\"\"\n    Example task that sleeps for 1 second and then returns a string.\n    \n    Args:\n        id (int): Task identifier.\n        \n    Returns:\n        str: Result of the task.\n    \"\"\"\n    await asyncio.sleep(1)\n    return f\"Task {id} completed\"\n\n\nasync def main():\n    queue = asyncio.Queue()\n    pool = AsyncWorkerPool(num_workers=3, queue=queue)\n\n    # Add tasks to the queue\n    for i in range(10):\n        queue.put_nowait(lambda i=i: example_task(i))\n\n    await pool.start()\n\n    # Wait for all tasks to be processed\n    await queue.join()\n\n    # Shutdown the worker pool\n    await pool.shutdown()\n\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n```",
+        "reasoning_content": "",
+        "tool_calls": []
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 120,
+    "completion_tokens": 621,
+    "total_tokens": 741,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  },
+  "stats": {},
+  "system_fingerprint": "rnj-1-instruct"
+}

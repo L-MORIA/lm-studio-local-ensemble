@@ -1,0 +1,805 @@
+Query: Ты — экспертный арбитр-синтезатор Python кода.
+
+Задача: Напиши асинхронный пул воркеров на Python для параллельной обработки 
+задач. Реализуй класс AsyncWorkerPool: принимает количество воркеров и очередь 
+задач (asyncio.Queue). Каждый воркер берёт задачу из очереди, выполняет, 
+сохраняет результат. Добавь graceful shutdown, обработку ошибок, type hints и 
+docstrings.
+
+Ниже представлены 5 решений от разных моделей.
+
+### ШАГ 1: ОЦЕНКА
+Для каждого решения оцени по 4 критериям (1-10):
+КОРРЕКТНОСТЬ, ЧИТАЕМОСТЬ, ПРОИЗВОДИТЕЛЬНОСТЬ, СТРУКТУРА.
+Укажи сильные и слабые стороны.
+
+### ШАГ 2: СИНТЕЗ
+Создай ОБЪЕДИНЁННУЮ ИТОГОВУЮ ВЕРСИЮ кода:
+- Возьми лучшие решения из каждого варианта
+- Исправь ошибки
+- Напиши ПОЛНЫЙ РАБОЧИЙ КОД. ВСЕ МЕТОДЫ, ВСЕ КЛАССЫ. НИКАКИХ ОБРЫВОВ.
+
+### ФОРМАТ ОТВЕТА
+=== ОЦЕНКИ ===
+=== АНАЛИЗ ===
+=== ИТОГОВЫЙ КОД ===
+[весь код целиком]
+
+Решения:
+
+=== qwen3.6-claude4.7 ===
+
+
+# AsyncWorkerPool — асинхронный пул воркеров
+
+```python
+"""AsyncWorkerPool — асинхронный пул воркеров для параллельной обработки 
+задач."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Coroutine, Generic, TypeVar
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Типы
+# ---------------------------------------------------------------------------
+T = TypeVar("T")  # тип результата задачи
+R = TypeVar("R")  # тип результата воркера (обычно совпадает с T)
+
+
+class WorkerState(str, Enum):
+    """Состояние воркера."""
+    IDLE = "idle"
+    BUSY = "busy"
+    STOPPED = "stopped"
+
+
+# ---------------------------------------------------------------------------
+# Модель задачи и результата
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Task(Generic[T]):
+    """Описание задачи для выполнения.
+
+    Args:
+        task_id: Уникальный идентификатор задачи.
+        func: Вызываемый объект, принимающий аргументы *args и **kwargs.
+        args: Позиционные аргументы для вызова `func`.
+        kwargs: Именованные аргументы для вызова `func`.
+    """
+
+    task_id: str
+    func: Callable[..., Coroutine[Any, Any, T]]
+    args: tuple = ()
+    kwargs: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TaskResult(Generic[T]):
+    """Результат выполнения задачи.
+
+    Args:
+        task_id: Идентификатор задачи.
+        success: Была ли задача выполнена успешно.
+        result: Значение результата (если success=True).
+        error: Исключение, возникшее при выполнении (если success=False).
+        duration_sec: Время выполнения в секундах.
+    """
+
+    task_id: str
+    success: bool
+    result: T | None = None  # type: ignore
+    error: BaseException | None = None
+    duration_sec: float = 0.0
+
+
+# ---
+
+=== nemotron-3-nano-30b ===
+
+**AsyncWorkerPool – асинхронный пул воркеров**
+
+```python
+import asyncio
+import logging
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+# --------------------------------------------------------------------------- #
+# Настройка логгера (можно переопределить в пользовательском коде)
+# --------------------------------------------------------------------------- #
+logger = logging.getLogger(__name__)
+if not logger.handlers:                     #avoid duplicate handlers in 
+notebooks
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s – %(message)s"
+    )
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
+class AsyncWorkerPool:
+    """
+    Асинхронный пул воркеров, который последовательно берёт задачи из
+    ``asyncio.Queue`` и исполняет их в отдельном корутине.
+
+    Основные возможности
+    --------------------
+    * Параметризуемый размер пула (кол‑во одновременно работающих воркеров).
+    * Graceful shutdown – корректное завершение всех воркеров даже при
+      внешнем запросе остановки.
+    * Обработка исключений внутри задач – они логируются, но не «убивают»
+      пул.
+    * Возможность передавать любые ``awaitable``‑объекты (корутины,
+      задачи, методы и т.п.).
+    * Результаты сохраняются в отдельной очереди ``results``; при желании
+      пользователь может подписаться на них через ``get_result``.
+
+    Параметры
+    ----------
+    workers: int
+        Количество одновременно работающих воркеров.
+    task_queue: asyncio.Queue
+        Очередь, из которой воркеры берут задачи для выполнения.
+    result_queue: Optional
+        Если передано – каждый успешный результат будет помещён сюда.
+        По умолчанию создаётся внутренняя очередь.
+    """
+
+    def __init__(
+        self,
+        *,
+        workers: int,
+        task_queue: asyncio.Queue,
+        result_queue: Optional = None,
+    ) -> None:
+     
+
+=== rnj-1-instruct ===
+```python
+import asyncio
+from typing import Any, Callable, Coroutine, List, Optional
+
+
+class AsyncWorkerPool:
+    """
+    Asynchronous worker pool for parallel task execution.
+    
+    Args:
+        num_workers (int): Number of workers in the pool.
+        queue (asyncio.Queue): Queue containing tasks to be processed.
+    """
+
+    def __init__(self, num_workers: int, queue: asyncio.Queue):
+        self.num_workers = num_workers
+        self.queue = queue
+        self.workers: List[Optional] = [None] * num_workers
+
+    async def _worker(self, worker_id: int) -> None:
+        """
+        Worker coroutine that processes tasks from the queue.
+        
+        Args:
+            worker_id (int): Unique identifier of the worker.
+        """
+        while True:
+            task: Optional[Callable[..., Coroutine[Any, Any, Any]]] = await 
+self.queue.get()
+            if task is None:
+                # Graceful shutdown signal
+                break
+            try:
+                result = await task()
+                print(f"Worker {worker_id} completed task with result: 
+{result}")
+            except Exception as e:
+                print(f"Error in Worker {worker_id}: {e}")
+            finally:
+                self.queue.task_done()
+
+    async def start(self) -> None:
+        """
+        Start the worker pool.
+        """
+        for i in range(self.num_workers):
+            self.workers = asyncio.create_task(self._worker(i))
+
+    async def shutdown(self) -> None:
+        """
+        Gracefully shut down the worker pool.
+        """
+        # Signal workers to stop
+        for _ in range(self.num_workers):
+            await self.queue.put(None)
+        # Wait for all tasks to complete
+        await self.queue.join()
+        # Cancel remaining tasks
+        for worker in self.workers:
+            if worker is not None and not worker.done():
+                worker.cancel()
+        # Await completion of all workers
+        for i, worker in enumerate(self.workers)
+
+[2;3mInitializing agent...[0m
+[38;2;255;191;0m────────────────────────────────────────[0m
+
+
+[1;38;2;255;215;0m╭─ ⚕ Hermes ───────────────────────────────────────────────────────────────────╮[0m
+    [38;2;255;248;220m=== ОЦЕНКИ ===[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mРешение: qwen3.6-claude4.7[0m
+    [38;2;255;248;220mКОРРЕКТНОСТЬ: 9/10[0m
+    [38;2;255;248;220mЧИТАЕМОСТЬ: 9/10[0m
+    [38;2;255;248;220mПРОИЗВОДИТЕЛЬНОСТЬ: 8/10[0m
+    [38;2;255;248;220mСТРУКТУРА: 9/10[0m
+    [38;2;255;248;220m────────────────────────────────────────[0m
+    [38;2;255;248;220mРешение: nemotron-3-nano-30b[0m
+    [38;2;255;248;220mКОРРЕКТНОСТЬ: 7/10[0m
+    [38;2;255;248;220mЧИТАЕМОСТЬ: 8/10[0m
+    [38;2;255;248;220mПРОИЗВОДИТЕЛЬНОСТЬ: 7/10[0m
+    [38;2;255;248;220mСТРУКТУРА: 7/10[0m
+    [38;2;255;248;220m────────────────────────────────────────[0m
+    [38;2;255;248;220mРешение: rnj-1-instruct[0m
+    [38;2;255;248;220mКОРРЕКТНОСТЬ: 6/10[0m
+    [38;2;255;248;220mЧИТАЕМОСТЬ: 6/10[0m
+    [38;2;255;248;220mПРОИЗВОДИТЕЛЬНОСТЬ: 6/10[0m
+    [38;2;255;248;220mСТРУКТУРА: 5/10[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m=== АНАЛИЗ ===[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mqwen3.6-claude4.7 (ЛУЧШЕЕ)[0m
+    [38;2;255;248;220m✅ Сильные: Generics (T, R), frozen dataclasses для Task/TaskResult, WorkerState enum, правильная типизация Callable[..., Coroutine], логирование, docstrings в стиле Google/NumPy, type ignore для result: T | None.[0m
+    [38;2;255;248;220m⚠️ Слабые: Код обрезан (неполный), нет реализации пула, нет graceful shutdown, нет context manager.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mnemotron-3-nano-30b[0m
+    [38;2;255;248;220m✅ Сильные: Принимает внешнюю task_queue + result_queue (гибкость), опциональный result_queue, хороший docstring класса, настройка логгера с проверкой handlers.[0m
+    [38;2;255;248;220m⚠️ Слабые: Код обрезан в init, нет Generics для типов результатов, нет Task/TaskResult датаклассов, нет обработки ошибок в _worker.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mrnj-1-instruct[0m
+    [38;2;255;248;220m✅ Сильные: Простой shutdown через None-сигналы, queue.join() для ожидания, отмена задач при shutdown.[0m
+    [38;2;255;248;220m⚠️ Слабые: print() вместо logging, нет типизации результатов (Any), нет датаклассов задачи/результата, workers как List[Optional[Task]] неидиоматично, нет context manager, нет обработки ошибок в задачах (только print), код обрезан.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m=== ИТОГОВЫЙ КОД ===[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mpython[0m
+    [38;2;255;248;220m"""AsyncWorkerPool — асинхронный пул воркеров для параллельной обработки задач.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mПредоставляет:[0m
+    [38;2;255;248;220m- Параллельное выполнение корутин с настраиваемым числом воркеров[0m
+    [38;2;255;248;220m- Graceful shutdown с ожиданием завершения задач[0m
+    [38;2;255;248;220m- Типизированные задачи и результаты (Generics)[0m
+    [38;2;255;248;220m- Контекстный менеджер (async with)[0m
+    [38;2;255;248;220m- Логирование, метрики, обработка ошибок[0m
+    [38;2;255;248;220m"""[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mfrom future import annotations[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mimport asyncio[0m
+    [38;2;255;248;220mimport logging[0m
+    [38;2;255;248;220mimport time[0m
+    [38;2;255;248;220mimport uuid[0m
+    [38;2;255;248;220mfrom contextlib import asynccontextmanager[0m
+    [38;2;255;248;220mfrom dataclasses import dataclass, field[0m
+    [38;2;255;248;220mfrom enum import Enum[0m
+    [38;2;255;248;220mfrom typing import Any, Awaitable, Callable, Coroutine, Generic, Optional, TypeVar[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mlogger = logging.getLogger(name)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mТипы[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mT = TypeVar("T")          # тип результата задачи[0m
+    [38;2;255;248;220mR = TypeVar("R")          # тип возвращаемого значения воркера (обычно = T)[0m
+    [38;2;255;248;220mTaskFunc = Callable[..., Coroutine[Any, Any, T]][0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mСостояния и модели[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mclass WorkerState(str, Enum):[0m
+    [38;2;255;248;220m    """Состояние воркера."""[0m
+    [38;2;255;248;220m    IDLE = "idle"[0m
+    [38;2;255;248;220m    BUSY = "busy"[0m
+    [38;2;255;248;220m    STOPPED = "stopped"[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m@dataclass(frozen=True, slots=True)[0m
+    [38;2;255;248;220mclass Task(Generic[T]):[0m
+    [38;2;255;248;220m    """Задача для выполнения воркером.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    Args:[0m
+    [38;2;255;248;220m        task_id: Уникальный идентификатор (генерируется автоматически, если не задан).[0m
+    [38;2;255;248;220m        func: Асинхронная функция для вызова.[0m
+    [38;2;255;248;220m        args: Позиционные аргументы.[0m
+    [38;2;255;248;220m        kwargs: Именованные аргументы.[0m
+    [38;2;255;248;220m        meta: Произвольные метаданные (передаются в результат).[0m
+    [38;2;255;248;220m    """[0m
+    [38;2;255;248;220m    func: TaskFunc[T][0m
+    [38;2;255;248;220m    args: tuple = ()[0m
+    [38;2;255;248;220m    kwargs: dict[str, Any] = field(default_factory=dict)[0m
+    [38;2;255;248;220m    task_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])[0m
+    [38;2;255;248;220m    meta: dict[str, Any] = field(default_factory=dict)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m@dataclass(frozen=True, slots=True)[0m
+    [38;2;255;248;220mclass TaskResult(Generic[T]):[0m
+    [38;2;255;248;220m    """Результат выполнения задачи.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    Args:[0m
+    [38;2;255;248;220m        task_id: Идентификатор задачи.[0m
+    [38;2;255;248;220m        success: Успешность выполнения.[0m
+    [38;2;255;248;220m        result: Значение результата (если success=True).[0m
+    [38;2;255;248;220m        error: Исключение (если success=False).[0m
+    [38;2;255;248;220m        duration_sec: Время выполнения в секундах.[0m
+    [38;2;255;248;220m        meta: Метаданные из исходной задачи.[0m
+    [38;2;255;248;220m    """[0m
+    [38;2;255;248;220m    task_id: str[0m
+    [38;2;255;248;220m    success: bool[0m
+    [38;2;255;248;220m    result: Optional[T] = None[0m
+    [38;2;255;248;220m    error: Optional[BaseException] = None[0m
+    [38;2;255;248;220m    duration_sec: float = 0.0[0m
+    [38;2;255;248;220m    meta: dict[str, Any] = field(default_factory=dict)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mИсключения пула[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mclass PoolError(Exception):[0m
+    [38;2;255;248;220m    """Базовое исключение пула."""[0m
+    [38;2;255;248;220m    pass[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mclass PoolShutdownError(PoolError):[0m
+    [38;2;255;248;220m    """Попытка использовать пул после shutdown."""[0m
+    [38;2;255;248;220m    pass[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220mclass PoolFullError(PoolError):[0m
+    [38;2;255;248;220m    """Очередь задач переполнена (если задан maxsize)."""[0m
+    [38;2;255;248;220m    pass[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mОсновной класс[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mclass AsyncWorkerPool(Generic[T]):[0m
+    [38;2;255;248;220m    """Асинхронный пул воркеров.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    Воркеры берут задачи из внутренней asyncio.Queue, выполняют их[0m
+    [38;2;255;248;220m    и кладут результаты в results очередь.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    Example:[0m
+    [38;2;255;248;220m        >>> async def add(a: int, b: int) -> int:[0m
+    [38;2;255;248;220m        ...     return a + b[0m
+    [38;2;255;248;220m        >>>[0m
+    [38;2;255;248;220m        >>> async with AsyncWorkerPoolint as pool:[0m
+    [38;2;255;248;220m        ...     for i in range(10):[0m
+    [38;2;255;248;220m        ...         await pool.submit(add, i, i*2)[0m
+    [38;2;255;248;220m        ...     results = await pool.collect_all()[0m
+    [38;2;255;248;220m    """[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    def init([0m
+    [38;2;255;248;220m        self,[0m
+    [38;2;255;248;220m        *,[0m
+    [38;2;255;248;220m        workers: int,[0m
+    [38;2;255;248;220m        max_queue_size: int = 0,          # 0 = unbounded[0m
+    [38;2;255;248;220m        result_queue_size: int = 0,       # 0 = unbounded[0m
+    [38;2;255;248;220m        name: str = "worker-pool",[0m
+    [38;2;255;248;220m        shutdown_timeout: float = 30.0,[0m
+    [38;2;255;248;220m    ) -> None:[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        Args:[0m
+    [38;2;255;248;220m            workers: Количество одновременно работающих воркеров (>0).[0m
+    [38;2;255;248;220m            max_queue_size: Макс. размер очереди задач (0 = без лимита).[0m
+    [38;2;255;248;220m            result_queue_size: Макс. размер очереди результатов (0 = без лимита).[0m
+    [38;2;255;248;220m            name: Префикс для имен воркеров в логах/трейсах.[0m
+    [38;2;255;248;220m            shutdown_timeout: Макс. время ожидания graceful shutdown (сек).[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        if workers <= 0:[0m
+    [38;2;255;248;220m            raise ValueError("workers must be > 0")[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        self._workers_count = workers[0m
+    [38;2;255;248;220m        self._name = name[0m
+    [38;2;255;248;220m        self._shutdown_timeout = shutdown_timeout[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Очереди[0m
+    [38;2;255;248;220m        self._task_queue: asyncio.Queue[Optional[Task[T]]] = asyncio.Queue(maxsize=max_queue_size)[0m
+    [38;2;255;248;220m        self._result_queue: asyncio.Queue[TaskResult[T]] = asyncio.Queue(maxsize=result_queue_size)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Состояние[0m
+    [38;2;255;248;220m        self._worker_tasks: list[asyncio.Task[None]] = [][0m
+    [38;2;255;248;220m        self._started = False[0m
+    [38;2;255;248;220m        self._shutdown_event = asyncio.Event()[0m
+    [38;2;255;248;220m        self._shutdown_complete = asyncio.Event()[0m
+    [38;2;255;248;220m        self._submitted_count = 0[0m
+    [38;2;255;248;220m        self._completed_count = 0[0m
+    [38;2;255;248;220m        self._failed_count = 0[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        logger.debug("%s: initialized (workers=%d, queue_max=%d)", name, workers, max_queue_size)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    # Public API[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    async def start(self) -> None:[0m
+    [38;2;255;248;220m        """Запустить всех воркеров. Вызывается автоматически в aenter."""[0m
+    [38;2;255;248;220m        if self._started:[0m
+    [38;2;255;248;220m            logger.warning("%s: already started", self._name)[0m
+    [38;2;255;248;220m            return[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        self._shutdown_event.clear()[0m
+    [38;2;255;248;220m        self._shutdown_complete.clear()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        for i in range(self._workers_count):[0m
+    [38;2;255;248;220m            task = asyncio.create_task([0m
+    [38;2;255;248;220m                self._worker_loop(i),[0m
+    [38;2;255;248;220m                name=f"{self._name}-worker-{i}"[0m
+    [38;2;255;248;220m            )[0m
+    [38;2;255;248;220m            self._worker_tasks.append(task)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        self._started = True[0m
+    [38;2;255;248;220m        logger.info("%s: started %d workers", self._name, self._workers_count)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def submit([0m
+    [38;2;255;248;220m        self,[0m
+    [38;2;255;248;220m        func: TaskFunc[T],[0m
+    [38;2;255;248;220m        *args: Any,[0m
+    [38;2;255;248;220m        task_id: Optional[str] = None,[0m
+    [38;2;255;248;220m        meta: Optional[dict[str, Any]] = None,[0m
+    [38;2;255;248;220m        **kwargs: Any,[0m
+    [38;2;255;248;220m    ) -> str:[0m
+    [38;2;255;248;220m        """Поместить задачу в очередь.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Args:[0m
+    [38;2;255;248;220m            func: Асинхронная функция.[0m
+    [38;2;255;248;220m            *args: Позиционные аргументы для func.[0m
+    [38;2;255;248;220m            **kwargs: Именованные аргументы для func.[0m
+    [38;2;255;248;220m            task_id: Опциональный ID (генрируется, если не задан).[0m
+    [38;2;255;248;220m            meta: Опциональные метаданные.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Returns:[0m
+    [38;2;255;248;220m            task_id поставленной задачи.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Raises:[0m
+    [38;2;255;248;220m            PoolShutdownError: если пул уже остановлен.[0m
+    [38;2;255;248;220m            PoolFullError: если очередь переполнена (timeout 1s).[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        if not self._started:[0m
+    [38;2;255;248;220m            await self.start()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        if self._shutdown_event.is_set():[0m
+    [38;2;255;248;220m            raise PoolShutdownError("pool is shutting down")[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        tid = task_id or uuid.uuid4().hex[:8][0m
+    [38;2;255;248;220m        task = Task([0m
+    [38;2;255;248;220m            func=func,[0m
+    [38;2;255;248;220m            args=args,[0m
+    [38;2;255;248;220m            kwargs=kwargs,[0m
+    [38;2;255;248;220m            task_id=tid,[0m
+    [38;2;255;248;220m            meta=meta or {},[0m
+    [38;2;255;248;220m        )[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        try:[0m
+    [38;2;255;248;220m            await asyncio.wait_for(self._task_queue.put(task), timeout=1.0)[0m
+    [38;2;255;248;220m        except asyncio.TimeoutError as e:[0m
+    [38;2;255;248;220m            raise PoolFullError("task queue full") from e[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        self._submitted_count += 1[0m
+    [38;2;255;248;220m        logger.debug("%s: submitted task %s", self._name, tid)[0m
+    [38;2;255;248;220m        return tid[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def submit_many([0m
+    [38;2;255;248;220m        self,[0m
+    [38;2;255;248;220m        tasks: list[tuple[TaskFunc[T], tuple, dict]],[0m
+    [38;2;255;248;220m    ) -> list[str]:[0m
+    [38;2;255;248;220m        """Пакетная отправка задач. Возвращает список task_id."""[0m
+    [38;2;255;248;220m        return [await self.submit(func, *args, **kwargs) for func, args, kwargs in tasks][0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def get_result(self, timeout: Optional[float] = None) -> TaskResult[T]:[0m
+    [38;2;255;248;220m        """Получить следующий результат (блокирующе).[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Args:[0m
+    [38;2;255;248;220m            timeout: Макс. время ожидания (None = бесконечно).[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Returns:[0m
+    [38;2;255;248;220m            TaskResult с полем success/error/result.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Raises:[0m
+    [38;2;255;248;220m            asyncio.TimeoutError: если таймаут истёк.[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        try:[0m
+    [38;2;255;248;220m            if timeout is not None:[0m
+    [38;2;255;248;220m                return await asyncio.wait_for(self._result_queue.get(), timeout=timeout)[0m
+    [38;2;255;248;220m            return await self._result_queue.get()[0m
+    [38;2;255;248;220m        except asyncio.TimeoutError:[0m
+    [38;2;255;248;220m            raise[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def collect_all(self, expected: Optional[int] = None) -> list[TaskResult[T]]:[0m
+    [38;2;255;248;220m        """Собрать все результаты до завершения всех поставленных задач.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Args:[0m
+    [38;2;255;248;220m            expected: Ожидаемое число результатов (по умолчанию = submitted).[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Returns:[0m
+    [38;2;255;248;220m            Список TaskResult в порядке завершения.[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        if expected is None:[0m
+    [38;2;255;248;220m            expected = self._submitted_count[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        results: list[TaskResult[T]] = [][0m
+    [38;2;255;248;220m        while len(results) < expected:[0m
+    [38;2;255;248;220m            try:[0m
+    [38;2;255;248;220m                result = await asyncio.wait_for(self._result_queue.get(), timeout=5.0)[0m
+    [38;2;255;248;220m                results.append(result)[0m
+    [38;2;255;248;220m            except asyncio.TimeoutError:[0m
+    [38;2;255;248;220m                # Проверяем, не завершился ли пул[0m
+    [38;2;255;248;220m                if self._shutdown_event.is_set() and self._task_queue.empty():[0m
+    [38;2;255;248;220m                    break[0m
+    [38;2;255;248;220m                continue[0m
+    [38;2;255;248;220m        return results[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def wait_idle(self, timeout: Optional[float] = None) -> bool:[0m
+    [38;2;255;248;220m        """Дождаться, пока очередь задач опустеет и все воркеры станут IDLE.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Returns:[0m
+    [38;2;255;248;220m            True если пул стал idle, False если таймаут.[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        try:[0m
+    [38;2;255;248;220m            await asyncio.wait_for(self._task_queue.join(), timeout=timeout)[0m
+    [38;2;255;248;220m            return True[0m
+    [38;2;255;248;220m        except asyncio.TimeoutError:[0m
+    [38;2;255;248;220m            return False[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def shutdown(self, *, wait: bool = True, cancel_pending: bool = False) -> None:[0m
+    [38;2;255;248;220m        """Graceful shutdown пула.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        Args:[0m
+    [38;2;255;248;220m            wait: Ждать завершения текущих задач (True) или сразу отменять.[0m
+    [38;2;255;248;220m            cancel_pending: Отменять задачи, ожидающие в очереди.[0m
+    [38;2;255;248;220m        """[0m
+    [38;2;255;248;220m        if not self._started or self._shutdown_event.is_set():[0m
+    [38;2;255;248;220m            logger.debug("%s: shutdown called but not started or already shutting down", self._name)[0m
+    [38;2;255;248;220m            return[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        logger.info("%s: initiating shutdown (wait=%s, cancel_pending=%s)", self._name, wait, cancel_pending)[0m
+    [38;2;255;248;220m        self._shutdown_event.set()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Отправляем сигналы останова воркерам[0m
+    [38;2;255;248;220m        for _ in range(self._workers_count):[0m
+    [38;2;255;248;220m            try:[0m
+    [38;2;255;248;220m                self._task_queue.put_nowait(None)[0m
+    [38;2;255;248;220m            except asyncio.QueueFull:[0m
+    [38;2;255;248;220m                pass  # очередь полна — воркеры сами выйдут при проверке shutdown_event[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        if wait:[0m
+    [38;2;255;248;220m            try:[0m
+    [38;2;255;248;220m                await asyncio.wait_for(self._shutdown_complete.wait(), timeout=self._shutdown_timeout)[0m
+    [38;2;255;248;220m            except asyncio.TimeoutError:[0m
+    [38;2;255;248;220m                logger.warning("%s: shutdown timeout (%ss), cancelling workers", self._name, self._shutdown_timeout)[0m
+    [38;2;255;248;220m                for wt in self._worker_tasks:[0m
+    [38;2;255;248;220m                    if not wt.done():[0m
+    [38;2;255;248;220m                        wt.cancel()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Ждём завершения воркеров[0m
+    [38;2;255;248;220m        if self._worker_tasks:[0m
+    [38;2;255;248;220m            await asyncio.gather(*self._worker_tasks, return_exceptions=True)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        self._worker_tasks.clear()[0m
+    [38;2;255;248;220m        self._started = False[0m
+    [38;2;255;248;220m        logger.info("%s: shutdown complete (submitted=%d, completed=%d, failed=%d)",[0m
+    [38;2;255;248;220m                    self._name, self._submitted_count, self._completed_count, self._failed_count)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    # Context manager[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    async def aenter(self) -> AsyncWorkerPool[T]:[0m
+    [38;2;255;248;220m        await self.start()[0m
+    [38;2;255;248;220m        return self[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    async def aexit(self, exc_type, exc_val, exc_tb) -> None:[0m
+    [38;2;255;248;220m        await self.shutdown(wait=True)[0m
+    [38;2;255;248;220m        # Не подавляем исключения[0m
+    [38;2;255;248;220m        return False[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    # Properties[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def workers(self) -> int:[0m
+    [38;2;255;248;220m        return self._workers_count[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def submitted(self) -> int:[0m
+    [38;2;255;248;220m        return self._submitted_count[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def completed(self) -> int:[0m
+    [38;2;255;248;220m        return self._completed_count[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def failed(self) -> int:[0m
+    [38;2;255;248;220m        return self._failed_count[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def pending(self) -> int:[0m
+    [38;2;255;248;220m        return self._task_queue.qsize()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def results_pending(self) -> int:[0m
+    [38;2;255;248;220m        return self._result_queue.qsize()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def is_running(self) -> bool:[0m
+    [38;2;255;248;220m        return self._started and not self._shutdown_event.is_set()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    @property[0m
+    [38;2;255;248;220m    def is_shutting_down(self) -> bool:[0m
+    [38;2;255;248;220m        return self._shutdown_event.is_set()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    # Internal worker loop[0m
+    [38;2;255;248;220m    # -----------------------------------------------------------------------[0m
+    [38;2;255;248;220m    async def _worker_loop(self, worker_id: int) -> None:[0m
+    [38;2;255;248;220m        """Основной цикл воркера."""[0m
+    [38;2;255;248;220m        worker_name = f"{self._name}-worker-{worker_id}"[0m
+    [38;2;255;248;220m        logger.debug("%s: started", worker_name)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        while not self._shutdown_event.is_set():[0m
+    [38;2;255;248;220m            try:[0m
+    [38;2;255;248;220m                # Ждём задачу с таймаутом, чтобы периодически проверять shutdown_event[0m
+    [38;2;255;248;220m                task: Optional[Task[T]] = await asyncio.wait_for([0m
+    [38;2;255;248;220m                    self._task_queue.get(),[0m
+    [38;2;255;248;220m                    timeout=1.0[0m
+    [38;2;255;248;220m                )[0m
+    [38;2;255;248;220m            except asyncio.TimeoutError:[0m
+    [38;2;255;248;220m                continue[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m            # None = сигнал shutdown[0m
+    [38;2;255;248;220m            if task is None:[0m
+    [38;2;255;248;220m                self._task_queue.task_done()[0m
+    [38;2;255;248;220m                break[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m            # Выполняем задачу[0m
+    [38;2;255;248;220m            start = time.monotonic()[0m
+    [38;2;255;248;220m            try:[0m
+    [38;2;255;248;220m                result_value = await task.func(*task.args, **task.kwargs)[0m
+    [38;2;255;248;220m                duration = time.monotonic() - start[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m                result = TaskResult[T]([0m
+    [38;2;255;248;220m                    task_id=task.task_id,[0m
+    [38;2;255;248;220m                    success=True,[0m
+    [38;2;255;248;220m                    result=result_value,[0m
+    [38;2;255;248;220m                    duration_sec=duration,[0m
+    [38;2;255;248;220m                    meta=task.meta,[0m
+    [38;2;255;248;220m                )[0m
+    [38;2;255;248;220m                self._completed_count += 1[0m
+    [38;2;255;248;220m                logger.debug("%s: task %s done in %.3fs", worker_name, task.task_id, duration)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m            except asyncio.CancelledError:[0m
+    [38;2;255;248;220m                # Перебрасываем CancelledError — это сигнал отмены пула[0m
+    [38;2;255;248;220m                duration = time.monotonic() - start[0m
+    [38;2;255;248;220m                result = TaskResult[T]([0m
+    [38;2;255;248;220m                    task_id=task.task_id,[0m
+    [38;2;255;248;220m                    success=False,[0m
+    [38;2;255;248;220m                    error=asyncio.CancelledError("task cancelled during shutdown"),[0m
+    [38;2;255;248;220m                    duration_sec=duration,[0m
+    [38;2;255;248;220m                    meta=task.meta,[0m
+    [38;2;255;248;220m                )[0m
+    [38;2;255;248;220m                self._failed_count += 1[0m
+    [38;2;255;248;220m                self._task_queue.task_done()[0m
+    [38;2;255;248;220m                await self._result_queue.put(result)[0m
+    [38;2;255;248;220m                raise[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m            except BaseException as e:[0m
+    [38;2;255;248;220m                duration = time.monotonic() - start[0m
+    [38;2;255;248;220m                result = TaskResult[T]([0m
+    [38;2;255;248;220m                    task_id=task.task_id,[0m
+    [38;2;255;248;220m                    success=False,[0m
+    [38;2;255;248;220m                    error=e,[0m
+    [38;2;255;248;220m                    duration_sec=duration,[0m
+    [38;2;255;248;220m                    meta=task.meta,[0m
+    [38;2;255;248;220m                )[0m
+    [38;2;255;248;220m                self._failed_count += 1[0m
+    [38;2;255;248;220m                logger.exception("%s: task %s failed: %s", worker_name, task.task_id, e)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m            finally:[0m
+    [38;2;255;248;220m                self._task_queue.task_done()[0m
+    [38;2;255;248;220m                await self._result_queue.put(result)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Выход из цикла — помечаем завершение[0m
+    [38;2;255;248;220m        logger.debug("%s: stopped", worker_name)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Последний воркер сигнализирует о полном завершении[0m
+    [38;2;255;248;220m        if all(wt.done() for wt in self._worker_tasks):[0m
+    [38;2;255;248;220m            self._shutdown_complete.set()[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mУдобная фабричная функция[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220m@asynccontextmanager[0m
+    [38;2;255;248;220masync def create_worker_pool[T]([0m
+    [38;2;255;248;220m    workers: int,[0m
+    [38;2;255;248;220m    *,[0m
+    [38;2;255;248;220m    max_queue_size: int = 0,[0m
+    [38;2;255;248;220m    result_queue_size: int = 0,[0m
+    [38;2;255;248;220m    name: str = "worker-pool",[0m
+    [38;2;255;248;220m    shutdown_timeout: float = 30.0,[0m
+    [38;2;255;248;220m) -> AsyncWorkerPool[T]:[0m
+    [38;2;255;248;220m    """Контекстный менеджер для быстрого создания пула.[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    Example:[0m
+    [38;2;255;248;220m        >>> async with create_worker_poolint as pool:[0m
+    [38;2;255;248;220m        ...     await pool.submit(some_coro, 1, 2)[0m
+    [38;2;255;248;220m        ...     result = await pool.get_result()[0m
+    [38;2;255;248;220m    """[0m
+    [38;2;255;248;220m    pool = AsyncWorkerPool[T]([0m
+    [38;2;255;248;220m        workers=workers,[0m
+    [38;2;255;248;220m        max_queue_size=max_queue_size,[0m
+    [38;2;255;248;220m        result_queue_size=result_queue_size,[0m
+    [38;2;255;248;220m        name=name,[0m
+    [38;2;255;248;220m        shutdown_timeout=shutdown_timeout,[0m
+    [38;2;255;248;220m    )[0m
+    [38;2;255;248;220m    try:[0m
+    [38;2;255;248;220m        yield pool[0m
+    [38;2;255;248;220m    finally:[0m
+    [38;2;255;248;220m        await pool.shutdown(wait=True)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mДемонстрация[0m
+    [38;2;255;248;220m---------------------------------------------------------------------------[0m
+    [38;2;255;248;220mif name == "main":[0m
+    [38;2;255;248;220m    async def demo() -> None:[0m
+    [38;2;255;248;220m        logging.basicConfig([0m
+    [38;2;255;248;220m            level=logging.DEBUG,[0m
+    [38;2;255;248;220m            format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",[0m
+    [38;2;255;248;220m        )[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        async def cpu_task(n: int) -> int:[0m
+    [38;2;255;248;220m            await asyncio.sleep(0.1)[0m
+    [38;2;255;248;220m            return n * n[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        async def failing_task(n: int) -> int:[0m
+    [38;2;255;248;220m            if n == 3:[0m
+    [38;2;255;248;220m                raise ValueError(f"don't like {n}")[0m
+    [38;2;255;248;220m            return n * 2[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        # Использование через контекстный менеджер[0m
+    [38;2;255;248;220m        async with AsyncWorkerPoolint as pool:[0m
+    [38;2;255;248;220m            # Отправляем задачи[0m
+    [38;2;255;248;220m            for i in range(6):[0m
+    [38;2;255;248;220m                if i == 3:[0m
+    [38;2;255;248;220m                    await pool.submit(failing_task, i)[0m
+    [38;2;255;248;220m                else:[0m
+    [38;2;255;248;220m                    await pool.submit(cpu_task, i)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m            # Собираем результаты[0m
+    [38;2;255;248;220m            results = await pool.collect_all(expected=6)[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        print("\n=== Results ===")[0m
+    [38;2;255;248;220m        for r in results:[0m
+    [38;2;255;248;220m            status = "OK" if r.success else "FAIL"[0m
+    [38;2;255;248;220m            val = r.result if r.success else f"Error: {r.error}"[0m
+    [38;2;255;248;220m            print(f"  {r.task_id}: {status} -> {val} ({r.duration_sec:.3f}s)")[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m        print(f"\nStats: submitted={pool.submitted}, completed={pool.completed}, failed={pool.failed}")[0m
+    [38;2;255;248;220m[0m
+    [38;2;255;248;220m    asyncio.run(demo())[0m
+    [38;2;255;248;220m[0m
+[1;38;2;255;215;0m╰──────────────────────────────────────────────────────────────────────────────╯[0m
+
+Resume this session with:
+  hermes --resume 20260629_071324_090455 -p old-laptop
+
+Session:        20260629_071324_090455
+Duration:       2m 29s
+Messages:       2 (1 user, 0 tool calls)

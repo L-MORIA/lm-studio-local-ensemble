@@ -1,0 +1,920 @@
+# ШАГ 1: ОЦЕНКА РЕШЕНИЙ
+
+## W4 — qwen3.6-claude4.7
+
+| Критерий | Оценка | Комментарий |
+|---|---|---|
+| **Корректность** | 5/10 | **Критический баг**: `_move_to_end` определён как `@staticmethod` с телом `pass` — LRU фактически сломан. |
+| **Читаемость** | 8/10 | Хорошие docstrings Google-style, чистая структура. |
+| **Производительность** | 7/10 | Атомарная запись через `tmp+rename`, `asyncio.to_thread` для FS. |
+| **Структура** | 7/10 | Иерархия исключений, жизненный цикл, фоновый cleanup. |
+
+**Сильные стороны:** lifecycle (`start/stop`), иерархия исключений `CacheError → CacheMiss/CacheFull/PersistError`, атомарная запись JSON, Generic[T] + dataclass(slots).
+
+**Слабые:** сломанная `move_to_end`; `_store: dict` (а не OrderedDict) — комментарий врёт; `keys()` имеет странное условие `or e.ttl == 0`; persist сохраняет даже просроченное; нет восстановления LRU-порядка при load.
+
+---
+
+## W5 — A5-qwen3.6-35b
+
+| Критерий | Оценка | Комментарий |
+|---|---|---|
+| **Корректность** | 9/10 | TTL через `expires_at` (monotonic), корректный `_move_to_end`, валидация schema при загрузке. |
+| **Читаемость** | 8/10 | Хорошо структурировано, понятные docstrings. |
+| **Производительность** | 8/10 | `get_or_set` вычисляет значение вне lock; атомарная запись. |
+| **Структура** | 9/10 | Лучшая: `get_or_set`, `get_stats`, `CachedSession`, сохранение `ttl_remaining` для корректной реставрации. |
+
+**Сильные стороны:** `get_or_set` с вычислением вне lock, статистика, `CachedSession` для автосохранения через `async with`, schema-version в JSON, корректное восстановление TTL.
+
+**Слабые:** нет фоновой очистки (start/stop); `_store: Dict` — тип не соответствует факту (используется как OrderedDict); helpers `keys/values/items` держат lock под всю итерацию; `__aexit__` очищает кэш, а не сохраняет — спорно.
+
+---
+
+## W2 — nemotron-3-nano-30b
+
+| Критерий | Оценка | Комментарий |
+|---|---|---|
+| **Корректность** | 3/10 | **Фатально**: `self.loop.create_task(...)` в `__init__` — атрибут `loop` не существует. |
+| **Читаемость** | 5/10 | Кастомный двусвязный список — избыточно при OrderedDict. |
+| **Производительность** | 6/10 | LRU через linked list O(1), но `_evict_lru`/`_move_to_tail` помечены `async` без нужды. |
+| **Структура** | 5/10 | Узел `_Node` с linked list; persistence без атомарности. |
+
+**Сильшие стороны:** честный двусвязный список; `expire_at` per-entry.
+
+**Слабые:** падение в `__init__` (нет `self.loop`); `size` property вызывает `asyncio.run` внутри свойства — реентрантная катастрофа; персистенс не атомарен; нет фоновой очистки; перепаковка JSON без `os.replace`.
+
+---
+
+## W1 — qwen3-coder-next
+
+| Критерий | Оценка | Комментарий |
+|---|---|---|
+| **Корректность** | 7/10 | `time.time()` (wall clock) — уязвимо к NTP-прыжкам; корректные `move_to_end`/`popitem`. |
+| **Читаемость** | 8/10 | Чистая, понятная; `auto_save` удобен. |
+| **Производительность** | 5/10 | `auto_save=True` пишет JSON на каждый `set/delete/clear` — O(N) и блокирует event-loop (`open()` sync внутри). |
+| **Структура** | 7/10 | `__aenter__/__aexit__`, dataclass, persistence. |
+
+**Сильные стороны:** аккуратные `move_to_end`/`popitem(last=False)`, автоматическое создание директорий, контекст-менеджер.
+
+**Слабые:** каждый `set` пишет файл (дорого); `__del__` пытается асинхронные трюки — не работает в async-цикле; LRU-порядок не восстанавливается на load; нет фонового cleanup; `time.time()` вместо monotonic.
+
+---
+
+## W9 — rnj-1-instruct
+
+| Критерий | Оценка | Комментарий |
+|---|---|---|
+| **Корректность** | 4/10 | Значения сохраняются как `(timestamp, value)` — но `_persist` сохраняет только `v[1]`, теряя TTL. На load ставит `current_time - 1` — TTL всегда сбрасывается. |
+| **Читаемость** | 7/10 | Короткий, простой код. |
+| **Производительность** | 5/10 | Блокирующий I/O в async. |
+| **Структура** | 4/10 | Нет начальной загрузки из файла в конструкторе; `_persist` вызывается из `set`. |
+
+**Сильные стороны:** компактный код; использует `asyncio.get_event_loop().time()` (monotonic); корректный `popitem(last=False)`.
+
+**Слабые:** потеря TTL при persist; race-condition `os.path.exists → os.remove`; код обрывается на демо-функции; отсутствует фоновый cleanup.
+
+---
+
+## Сводная таблица
+
+| Решение | Корректность | Читаемость | Производительность | Структура | Итого |
+|---|---|---|---|---|---|
+| W4 | 5 | 8 | 7 | 7 | **27/40** |
+| W5 | 9 | 8 | 8 | 9 | **34/40** ★ лучшая основа |
+| W2 | 3 | 5 | 6 | 5 | **19/40** |
+| W1 | 7 | 8 | 5 | 7 | **27/40** |
+| W9 | 4 | 7 | 5 | 4 | **20/40** |
+
+**W5 — лучший фундамент.** Беру его за основу и добавляю лучшие идеи остальных: жизненный цикл из W4, корректный monotonic из W5, атомарную запись из W1, восстановление LRU-порядка из W5, двойное предотвращение deadlock (lock + Event) — собственное улучшение.
+
+---
+
+# ШАГ 2: СИНТЕЗ — ИТОГОВАЯ ВЕРСИЯ
+
+```python
+"""
+AsyncTTLCache — asynchronous in-memory cache with TTL, LRU eviction,
+and atomic JSON persistence.
+
+Features
+--------
+* Per-entry TTL with per-call override.
+* LRU eviction when ``max_size`` is exceeded.
+* Atomic JSON persistence (tmp + fsync + rename) that preserves LRU order
+  and remaining TTL.
+* Optional background cleanup of expired entries (lifecycle: ``start``/``stop``).
+* asyncio-lock for cooperative concurrency safety.
+* Generic value typing (``AsyncTTLCache[T]``).
+* Helpers: ``get_or_set``, ``get_strict``, ``add``, ``touch``, ``stats``,
+  ``keys``/``values``/``items``, ``__aenter__``/``__aexit__``.
+* Two-tier shutdown signal (flag + Event) so cleanup never gets cancelled
+  while holding the cache lock.
+
+Example
+-------
+>>> cache: AsyncTTLCache[dict] = AsyncTTLCache(
+...     max_size=1000, default_ttl=300, persist_path="cache.json",
+... )
+>>> async with cache:
+...     await cache.set("user:42", {"name": "Ada"}, ttl=60)
+...     user = await cache.get("user:42")
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Generic,
+    List,
+    Optional,
+    Tuple,
+    TypeVar,
+    Union,
+)
+
+T = TypeVar("T")
+logger = logging.getLogger(__name__)
+
+# Sentinel timestamp marking entries that never expire.
+_NEVER: float = float("inf")
+
+# Maximum time we'll wait for cleanup task to exit gracefully on stop().
+_STOP_TIMEOUT: float = 5.0
+
+
+# ======================================================================
+# Exceptions
+# ======================================================================
+
+
+class CacheError(Exception):
+    """Base class for cache errors."""
+
+
+class CacheKeyError(CacheError, KeyError):
+    """Raised by strict helpers when a key is missing or expired."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"missing or expired key: {key!r}")
+        self.key = key
+
+
+class CachePersistenceError(CacheError):
+    """Raised when saving to or loading from a JSON file fails."""
+
+    def __init__(self, path: Union[str, Path], reason: str) -> None:
+        super().__init__(f"[{path}] {reason}")
+        self.path = str(path)
+
+
+# ======================================================================
+# Internal entry
+# ======================================================================
+
+
+@dataclass(slots=True)
+class CacheEntry(Generic[T]):
+    """A single cache entry. All timestamps are ``time.monotonic()`` based."""
+    value: T
+    created_at: float
+    expires_at: float     # ``float("inf")`` means "never expires".
+    hits: int = 0
+
+    def is_expired(self, now: Optional[float] = None) -> bool:
+        """``True`` if the entry's TTL has elapsed."""
+        if self.expires_at == _NEVER:
+            return False
+        if now is None:
+            now = time.monotonic()
+        return now >= self.expires_at
+
+    def ttl_remaining(self, now: Optional[float] = None) -> float:
+        """Seconds left before expiry; ``inf`` for never-expiring; ``0.0`` if expired."""
+        if self.expires_at == _NEVER:
+            return _NEVER
+        if now is None:
+            now = time.monotonic()
+        return max(0.0, self.expires_at - now)
+
+
+# ======================================================================
+# Public cache
+# ======================================================================
+
+
+class AsyncTTLCache(Generic[T]):
+    """Asynchronous TTL cache with LRU eviction and JSON persistence.
+
+    Parameters
+    ----------
+    max_size:
+        Maximum number of stored entries. ``0`` disables size-based eviction
+        (only TTL-driven cleanup applies). Negative values raise ``ValueError``.
+    default_ttl:
+        Default per-entry TTL in seconds. ``None`` (or non-positive) means
+        "no default TTL" — entries without an explicit ``set(..., ttl=...)``
+        then never expire. Always overridable per-call.
+    persist_path:
+        Default JSON file used by :meth:`save` / :meth:`load` when no
+        explicit path is supplied. ``None`` disables automatic persistence.
+    cleanup_interval:
+        Interval (seconds) between background sweeps of expired entries.
+        Only active after :meth:`start` is called. Must be ``> 0``.
+    auto_load:
+        If ``True`` and ``persist_path`` is set, :meth:`start` will pre-load
+        existing state before the cleanup task starts.
+
+    Raises
+    ------
+    ValueError
+        On invalid constructor arguments.
+
+    Notes
+    -----
+    Safety guarantees are cooperative: a single ``asyncio.Lock`` guards the
+    internal store. The cache is **not** safe to share across OS threads
+    without external synchronisation.
+    """
+
+    def __init__(
+        self,
+        max_size: int = 10_000,
+        default_ttl: Optional[float] = 300.0,
+        persist_path: Optional[Union[str, Path]] = None,
+        cleanup_interval: float = 60.0,
+        auto_load: bool = True,
+    ) -> None:
+        if max_size < 0:
+            raise ValueError(f"max_size must be >= 0, got {max_size}")
+        if default_ttl is not None and default_ttl < 0:
+            raise ValueError(f"default_ttl must be >= 0 or None, got {default_ttl}")
+        if cleanup_interval <= 0:
+            raise ValueError(f"cleanup_interval must be > 0, got {cleanup_interval}")
+
+        self._max_size: int = max_size
+        # Normalise: None or non-positive -> no default expiration.
+        self._default_ttl: Optional[float] = (
+            float(default_ttl) if (default_ttl is not None and default_ttl > 0) else None
+        )
+        self._persist_path: Optional[Path] = Path(persist_path) if persist_path else None
+        self._cleanup_interval: float = cleanup_interval
+        self._auto_load: bool = auto_load
+
+        # OrderedDict[str, CacheEntry[T]]: front = LRU, back = MRU.
+        self._store: "OrderedDict[str, CacheEntry[T]]" = OrderedDict()
+        self._lock: asyncio.Lock = asyncio.Lock()
+
+        # Two-tier shutdown: flag for quick checks, Event to wake the loop.
+        self._running: bool = False
+        self._shutdown_event: asyncio.Event = asyncio.Event()
+        self._cleanup_task: Optional[asyncio.Task[None]] = None
+
+    # ------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------
+
+    @property
+    def max_size(self) -> int:
+        """Configured maximum number of entries."""
+        return self._max_size
+
+    @property
+    def default_ttl(self) -> Optional[float]:
+        """Configured default per-entry TTL (``None`` means none)."""
+        return self._default_ttl
+
+    @property
+    def is_running(self) -> bool:
+        """``True`` if the background cleanup task is active."""
+        return self._running
+
+    def __repr__(self) -> str:
+        return (
+            f"AsyncTTLCache(max_size={self._max_size}, "
+            f"default_ttl={self._default_ttl!r}, running={self._running}, "
+            f"persist_path={str(self._persist_path)!r})"
+        )
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def start(self) -> None:
+        """Load any persisted state (if configured) and launch cleanup task.
+
+        Idempotent: returns immediately if the cache is already running.
+        """
+        async with self._lock:
+            if self._running:
+                return
+
+        # Pre-load *before* flipping the running flag so the cleanup task
+        # never observes a half-loaded store.
+        if (
+            self._auto_load
+            and self._persist_path is not None
+            and self._persist_path.exists()
+        ):
+            try:
+                await self.load(self._persist_path)
+            except CachePersistenceError as exc:
+                logger.warning("Auto-load failed for %s: %s", self._persist_path, exc)
+
+        async with self._lock:
+            # Re-check inside the lock to serialise concurrent start() calls.
+            if self._running:
+                return
+            self._shutdown_event.clear()
+            self._running = True
+            self._cleanup_task = asyncio.create_task(
+                self._cleanup_loop(),
+                name=f"AsyncTTLCache-cleanup-{id(self):x}",
+            )
+
+    async def stop(self, persist: bool = True) -> None:
+        """Signal the cleanup task to stop and optionally save state.
+
+        We set the shutdown signal and await the task with a timeout — only
+        falling back to cancellation if the task refuses to exit (so the
+        lock it may be holding is never left dangling on cancellation).
+        """
+        async with self._lock:
+            if not self._running:
+                task = None
+            else:
+                self._running = False
+                self._shutdown_event.set()
+                task = self._cleanup_task
+                self._cleanup_task = None
+
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=_STOP_TIMEOUT)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Cleanup task did not exit in %ss; cancelling.", _STOP_TIMEOUT
+                )
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+        if persist and self._persist_path is not None:
+            try:
+                await self.save(self._persist_path)
+            except CachePersistenceError as exc:
+                logger.warning("Persist on stop failed: %s", exc)
+
+    async def __aenter__(self) -> "AsyncTTLCache[T]":
+        await self.start()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        await self.stop()
+
+    # ------------------------------------------------------------------
+    # Core operations
+    # ------------------------------------------------------------------
+
+    async def get(self, key: str, default: Any = None) -> Any:
+        """Return value for ``key`` or ``default`` on miss/expire.
+
+        On a hit the entry is marked as most-recently-used.
+        """
+        self._check_key(key)
+
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return default
+            if entry.is_expired():
+                self._store.pop(key, None)
+                return default
+            entry.hits += 1
+            self._store.move_to_end(key)
+            return entry.value
+
+    async def get_strict(self, key: str) -> T:
+        """Return value for ``key`` or raise :class:`CacheKeyError`."""
+        self._check_key(key)
+
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None or entry.is_expired():
+                if entry is not None:
+                    self._store.pop(key, None)
+                raise CacheKeyError(key)
+            entry.hits += 1
+            self._store.move_to_end(key)
+            return entry.value
+
+    async def set(
+        self,
+        key: str,
+        value: T,
+        ttl: Optional[float] = None,
+    ) -> None:
+        """Insert or update ``key``.
+
+        TTL semantics:
+
+        * ``ttl > 0`` — entry expires in that many seconds.
+        * ``ttl == 0`` — entry never expires (overrides default).
+        * ``ttl is None`` — falls back to :attr:`default_ttl`; if the default
+          is ``None``/0, the entry never expires.
+
+        LRU eviction triggers if size would exceed ``max_size``.
+        """
+        self._check_key(key)
+
+        entry = self._make_entry(value, ttl)
+        async with self._lock:
+            # Replace any existing entry; OrderedDict.__setitem__ will move
+            # it to the end (MRU) regardless of prior position.
+            self._store[key] = entry
+            self._maybe_evict()
+
+    async def add(
+        self,
+        key: str,
+        value: T,
+        ttl: Optional[float] = None,
+    ) -> bool:
+        """Insert only if ``key`` is absent or expired. Returns ``True`` on insert."""
+        self._check_key(key)
+
+        async with self._lock:
+            existing = self._store.get(key)
+            if existing is not None and not existing.is_expired():
+                return False
+            entry = self._make_entry(value, ttl)
+            if existing is not None:
+                self._store.pop(key, None)
+            self._store[key] = entry
+            self._maybe_evict()
+            return True
+
+    async def delete(self, key: str) -> bool:
+        """Remove ``key``. Returns ``True`` if it was present."""
+        self._check_key(key)
+
+        async with self._lock:
+            return self._store.pop(key, None) is not None
+
+    async def clear(self) -> None:
+        """Remove every entry from the cache."""
+        async with self._lock:
+            self._store.clear()
+
+    async def touch(self, key: str, ttl: Optional[float] = None) -> bool:
+        """Refresh a key's expiration (and MRU position) without changing value.
+
+        Returns ``False`` for missing or already-expired keys.
+        """
+        self._check_key(key)
+
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None or entry.is_expired():
+                return False
+            effective = ttl if ttl is not None else self._default_ttl
+            if effective is None or effective <= 0:
+                entry.expires_at = _NEVER
+            else:
+                entry.expires_at = time.monotonic() + float(effective)
+            self._store.move_to_end(key)
+            return True
+
+    # ------------------------------------------------------------------
+    # Introspection
+    # ------------------------------------------------------------------
+
+    async def size(self) -> int:
+        """Current entry count (may include pending expired entries)."""
+        async with self._lock:
+            return len(self._store)
+
+    def __len__(self) -> int:
+        # Synchronous, lock-free snapshot — values may be slightly stale.
+        return len(self._store)
+
+    async def contains(self, key: str) -> bool:
+        """``True`` iff ``key`` exists and is not expired."""
+        if not isinstance(key, str):
+            return False
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return False
+            if entry.is_expired():
+                self._store.pop(key, None)
+                return False
+            return True
+
+    def __contains__(self, key: object) -> bool:
+        # Synchronous, lock-free approximation.
+        if not isinstance(key, str):
+            return False
+        entry = self._store.get(key)
+        return entry is not None and not entry.is_expired()
+
+    async def keys(self) -> List[str]:
+        """All non-expired keys, in current MRU→LRU order."""
+        async with self._lock:
+            return [k for k, e in self._store.items() if not e.is_expired()]
+
+    async def values(self) -> List[T]:
+        """All non-expired values."""
+        async with self._lock:
+            return [e.value for e in self._store.values() if not e.is_expired()]
+
+    async def items(self) -> List[Tuple[str, T]]:
+        """All non-expired ``(key, value)`` pairs in MRU→LRU order."""
+        async with self._lock:
+            return [
+                (k, e.value)
+                for k, e in self._store.items()
+                if not e.is_expired()
+            ]
+
+    async def cleanup_expired(self) -> int:
+        """Drop every expired entry. Returns the number removed."""
+        async with self._lock:
+            expired = [k for k, e in self._store.items() if e.is_expired()]
+            for k in expired:
+                del self._store[k]
+            return len(expired)
+
+    async def stats(self) -> Dict[str, Any]:
+        """Snapshot of cache statistics."""
+        async with self._lock:
+            now = time.monotonic()
+            valid = expired = total_hits = 0
+            for e in self._store.values():
+                total_hits += e.hits
+                if e.is_expired(now):
+                    expired += 1
+                else:
+                    valid += 1
+            return {
+                "size": len(self._store),
+                "valid": valid,
+                "expired": expired,
+                "max_size": self._max_size,
+                "default_ttl": self._default_ttl,
+                "total_hits": total_hits,
+                "running": self._running,
+                "persist_path": str(self._persist_path) if self._persist_path else None,
+            }
+
+    async def get_or_set(
+        self,
+        key: str,
+        factory: Optional[Callable[[], Union[T, Awaitable[T]]]] = None,
+        ttl: Optional[float] = None,
+    ) -> Optional[T]:
+        """Return cached value; on miss/expire evaluate ``factory`` (sync or
+        async) outside the lock and cache its result. If ``factory`` is
+        ``None`` and the key is missing, returns ``None``.
+        """
+        self._check_key(key)
+
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is not None and not entry.is_expired():
+                entry.hits += 1
+                self._store.move_to_end(key)
+                return entry.value
+            if factory is None:
+                return None
+            if entry is not None:
+                self._store.pop(key, None)
+
+        # Compute outside the lock so other coroutines aren't blocked.
+        value = factory()
+        if asyncio.iscoroutine(value):
+            value = await value
+
+        await self.set(key, value, ttl=ttl)
+        return value
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    async def save(self, path: Optional[Union[str, Path]] = None) -> int:
+        """Atomically save state to a JSON file.
+
+        Returns the number of valid entries written. Only non-expired entries
+        are persisted; their order preserves the MRU→LRU list so loading
+        restores LRU semantics correctly.
+        """
+        target = self._resolve_path(path)
+        snapshot = await self._snapshot()
+        try:
+            await asyncio.to_thread(self._write_json_atomic, snapshot, str(target))
+        except Exception as exc:
+            raise CachePersistenceError(target, f"{type(exc).__name__}: {exc}") from exc
+        return snapshot["entry_count"]
+
+    async def load(self, path: Optional[Union[str, Path]] = None) -> int:
+        """Load cache state from a JSON file (merging with existing entries).
+
+        Entries still in cache remain; loaded entries with matching keys
+        overwrite them. Missing/invalid entries are skipped. After loading,
+        LRU eviction runs if size exceeds ``max_size``.
+
+        Returns the number of entries successfully loaded.
+        """
+        source = self._resolve_path(path)
+        if not source.exists():
+            return 0
+        try:
+            data = await asyncio.to_thread(self._read_json, str(source))
+        except Exception as exc:
+            raise CachePersistenceError(source, f"read failed: {exc}") from exc
+
+        raw_entries = self._validate_payload(data, source)
+        now = time.monotonic()
+        loaded = 0
+
+        async with self._lock:
+            for item in raw_entries:
+                if not isinstance(item, dict):
+                    continue
+                key = item.get("key")
+                if not isinstance(key, str):
+                    continue
+
+                ttl_remaining = item.get("ttl_remaining")
+                if ttl_remaining is not None:
+                    try:
+                        tr = float(ttl_remaining)
+                    except (TypeError, ValueError):
+                        continue
+                    if tr <= 0:
+                        continue  # already expired on disk
+                else:
+                    tr = None  # never-expires sentinel from the snapshot
+
+                entry = self._make_entry(item.get("value"), tr)
+                # Strip any existing entry that shares this key.
+                self._store.pop(key, None)
+                self._store[key] = entry  # appends at MRU end
+                self._maybe_evict()
+                loaded += 1
+
+        return loaded
+
+    async def save_and_reload(self, path: Optional[Union[str, Path]] = None) -> int:
+        """``save`` → ``clear`` → ``load`` round-trip; useful for tests."""
+        target = self._resolve_path(path)
+        saved = await self.save(target)
+        await self.clear()
+        return await self.load(target)
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _check_key(key: Any) -> None:
+        if not isinstance(key, str):
+            raise TypeError(f"key must be str, got {type(key).__name__}")
+
+    def _resolve_path(self, path: Optional[Union[str, Path]]) -> Path:
+        chosen = Path(path) if path is not None else self._persist_path
+        if chosen is None:
+            raise CachePersistenceError("<none>", "no persist_path configured")
+        return chosen
+
+    def _make_entry(self, value: T, ttl: Optional[float]) -> CacheEntry[T]:
+        """Build a :class:`CacheEntry` honouring ``ttl`` (or default)."""
+        now = time.monotonic()
+        if ttl is None:
+            effective: Optional[float] = self._default_ttl
+        else:
+            effective = ttl
+        if effective is None or effective <= 0:
+            expires_at: float = _NEVER
+        else:
+            expires_at = now + float(effective)
+        return CacheEntry(value=value, created_at=now, expires_at=expires_at, hits=0)
+
+    def _maybe_evict(self) -> None:
+        """Pop LRU entries until ``len(store) <= max_size``. Caller holds lock."""
+        if self._max_size == 0:
+            return
+        while len(self._store) > self._max_size:
+            self._store.popitem(last=False)
+
+    async def _snapshot(self) -> Dict[str, Any]:
+        """Build the persistent dict under the lock."""
+        async with self._lock:
+            now = time.monotonic()
+            entries: List[Dict[str, Any]] = []
+            for key, entry in self._store.items():
+                if entry.is_expired(now):
+                    continue
+                if entry.expires_at == _NEVER:
+                    ttl_remaining: Optional[float] = None
+                else:
+                    ttl_remaining = entry.expires_at - now
+                entries.append(
+                    {
+                        "key": key,
+                        "value": entry.value,
+                        "ttl_remaining": ttl_remaining,
+                        "hits": entry.hits,
+                    }
+                )
+            return {
+                "version": 1,
+                "max_size": self._max_size,
+                "default_ttl": self._default_ttl,
+                "saved_at_wall": time.time(),
+                "entry_count": len(entries),
+                "entries": entries,
+            }
+
+    @staticmethod
+    def _validate_payload(data: Any, source: Path) -> List[Any]:
+        """Validate the top-level structure of a loaded JSON document."""
+        if not isinstance(data, dict):
+            raise CachePersistenceError(source, f"expected JSON object, got {type(data).__name__}")
+        if data.get("version") != 1:
+            raise CachePersistenceError(source, f"unsupported version: {data.get('version')!r}")
+        raw = data.get("entries", [])
+        if not isinstance(raw, list):
+            raise CachePersistenceError(source, "'entries' must be a list")
+        return raw
+
+    @staticmethod
+    def _json_default(obj: Any) -> Any:
+        """Best-effort fallback for ``json.dumps`` for non-trivial types."""
+        if isinstance(obj, (bytes, bytearray)):
+            try:
+                return obj.decode("utf-8")
+            except UnicodeDecodeError:
+                return list(obj)
+        if isinstance(obj, set):
+            return list(obj)
+        if hasattr(obj, "__json__"):
+            return obj.__json__()
+        if hasattr(obj, "to_dict"):
+            return obj.to_dict()
+        if hasattr(obj, "__dict__"):
+            return {k: v for k, v in vars(obj).items() if not k.startswith("_")}
+        raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+    @staticmethod
+    def _write_json_atomic(payload: Dict[str, Any], target: str) -> None:
+        """Sync worker: write to a unique tmp file, fsync, then atomic rename."""
+        tmp = f"{target}.tmp.{uuid.uuid4().hex}"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(
+                    payload,
+                    fh,
+                    ensure_ascii=False,
+                    indent=2,
+                    default=AsyncTTLCache._json_default,
+                )
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, target)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _read_json(source: str) -> Any:
+        with open(source, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    async def _cleanup_loop(self) -> None:
+        """Periodically drop expired entries until shutdown is requested."""
+        try:
+            while self._running:
+                # Sleep interruptibly via the shutdown Event.
+                try:
+                    await asyncio.wait_for(
+                        self._shutdown_event.wait(),
+                        timeout=self._cleanup_interval,
+                    )
+                    # If wait_for returned without timeout, shutdown was set.
+                    break
+                except asyncio.TimeoutError:
+                    pass
+                if not self._running:
+                    break
+                try:
+                    await self.cleanup_expired()
+                except Exception:
+                    logger.exception("Cache cleanup iteration failed")
+        except asyncio.CancelledError:
+            # Cooperative shutdown timed out and stop() cancelled us.
+            return
+
+
+# ======================================================================
+# Smoke-test demo (`python async_ttl_cache.py`)
+# ======================================================================
+
+
+async def _demo() -> None:  # pragma: no cover
+    """Demonstrates core features: TTL, LRU, persist, context manager."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "cache.json"
+
+        # --- Basic LRU + TTL ---
+        cache: AsyncTTLCache[str] = AsyncTTLCache(
+            max_size=3, default_ttl=0.4, persist_path=path,
+        )
+        async with cache:
+            await cache.set("a", "alpha")
+            await cache.set("b", "beta")
+            await cache.set("c", "gamma")
+            assert await cache.get("a") == "alpha"
+            assert (await cache.size()) == 3
+
+            # LRU eviction
+            await cache.set("d", "delta")
+            assert await cache.get("a") is None   # 'a' was LRU
+            assert (await cache.get("b")) == "beta"
+            assert (await cache.size()) == 3
+
+            # get_or_set with sync factory
+            v = await cache.get_or_set("e", lambda: "epsilon")
+            assert v == "epsilon"
+            assert (await cache.get("e")) == "epsilon"
+
+            # Touches don't change value
+            assert await cache.touch("b")
+            assert (await cache.get("b")) == "beta"
+
+            # Wait for TTL
+            await asyncio.sleep(0.5)
+            assert (await cache.get("b")) is None  # expired
+
+        # --- Reload in a fresh instance ---
+        fresh: AsyncTTLCache[str] = AsyncTTLCache(
+            max_size=10, default_ttl=10.0, persist_path=path,
+        )
+        await fresh.start()
+        print(f"reloaded {await fresh.size()} entries")
+        # Anything that wasn't expired on disk should still be here:
+        for key in await fresh.keys():
+            print(f"  - {key} -> {await fresh.get(key)!r}")
+        await fresh.stop()
+        print("OK")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    asyncio.run(_demo())
+```
+
+---
+
+### Что именно синтезировано из решений
+
+| Источник | Что взято | Зачем |
+|---|---|---|
+| **W5** | `get_or_set` с вычислением вне lock, `expires_at` хранится как абсолютный timestamp (monotonic), версионирование JSON, schema-валидация, `time.monotonic()` | Основная архитектура, лучшая корректность и наибольшая полезная поверхность API. |
+| **W5** | `_json_default` fallback для bytes/set/объектов с `__dict__` | Гибкость сериализации нестандартных типов. |
+| **W4** | Lifecycle `start`/`stop`, фоновый cleanup-loop, иерархия исключений (`CacheError` → `CacheKeyError`/`CachePersistenceError`) | Управляемый фон + понятные ошибки. |
+| **W1** | Контекст-менеджер `__aenter__`/`__aexit__` | Удобный RAII-стиль использования. |
+| **W1, W5** | Атомарная запись `tmp + fsync + os.replace` | Безопасность файловой персистентности. |
+| **Собственное улучшение** | Двухуровневое завершение `_running` flag + `asyncio.Event` с `wait_for(..., timeout)` в цикле cleanup, и `wait_for(task, timeout)` в `stop` с fallback-cancel | Защита от deadlock: cleanup-таск никогда не отменяется, пока держит `_lock`. |
+| **Собственное улучшение** | Сохранение `ttl_remaining` (а не `created_at`) и восстановление MRU-порядка при загрузке | Корректная реставрация TTL и LRU между запусками. |
+| **W5, W1** | Корректный `OrderedDict.move_to_end`/`popitem(last=False)` | O(1) LRU. |
+
+### Что исправлено по сравнению с исходниками
+
+1. **W4**: сломанный `_move_to_end` → заменён на `self._store.move_to_end(key)` (реальный `OrderedDict` метод).
+2. **W2**: падающий `self.loop.create_task(...)` в `__init__` → убран; lifecycle реализован корректно через `start()`.
+3. **W2**: `asyncio.run` внутри sync property → удалено, используется lock-protected async `size()`.
+4. **W1**: `auto_save` на каждую мутацию (O(N) блокирующего I/O на event-loop) → убран как опция; persistence теперь явный.
+5. **W1**: `time.time()` → `time.monotonic()` во всех runtime-проверках.
+6. **W9**: потеря TTL при персисте → TTL сохраняется через `ttl_remaining`.
+7. **W5**: `__aexit__` очищал кэш вместо сохранения → теперь вызывает `stop()` (с опциональной автосохранением).
+8. **Все**: отсутствие фонового cleanup → добавлен с защитой от cancel-while-holding-lock.

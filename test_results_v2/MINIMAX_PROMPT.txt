@@ -1,0 +1,2017 @@
+Ты — экспертный арбитр-синтезатор Python кода.
+
+Задача: Реализуй асинхронный кэш на Python с поддержкой TTL, LRU эвикцией и persist в JSON. Напиши класс AsyncTTLCache.
+
+Ниже представлены 5 решений от разных моделей + синтезированная версия от Nemotron-3-Ultra-Free.
+
+### ШАГ 1: ОЦЕНКА
+Для каждого из 6 решений оцени по 4 критериям (1-10):
+КОРРЕКТНОСТЬ, ЧИТАЕМОСТЬ, ПРОИЗВОДИТЕЛЬНОСТЬ, СТРУКТУРА.
+Сильные и слабые стороны.
+
+### ШАГ 2: СИНТЕЗ
+Создай УЛУЧШЕННУЮ ИТОГОВУЮ ВЕРСИЮ кода. Объедини лучшие идеи из всех 6 решений. Напиши ПОЛНЫЙ код класса AsyncTTLCache с type hints и docstrings. НИКАКИХ ОБРЫВОВ.
+
+Решения:
+
+=== W4 — qwen3.6-claude4.7 ===
+
+
+# AsyncTTLCache — полный реализация
+
+```python
+"""
+AsyncTTLCache — асинхронный кэш с TTL, LRU-эвикцией и JSON-persist.
+
+Поддерживает:
+  • Асинхронные get/set/delete/clear
+  • Автоматическую инвалидацию по TTL (lazy + periodic cleanup)
+  • LRU eviction при превышении max_size
+  • Персистентность в JSON-файл с атомарной записью
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Generic, Optional, TypeVar
+
+
+T = TypeVar("T")
+
+
+@dataclass(slots=True)
+class CacheEntry(Generic[T]):
+    """Внутреннее представление элемента кэша."""
+
+    value: T
+    created_at: float  # timestamp создания
+    ttl: float         # время жизни в секундах (0 = бессрочно)
+    access_count: int = field(default=0, init=False)
+
+
+class CacheError(Exception):
+    """Базовое исключение кэша."""
+
+    pass
+
+
+class CacheMiss(CacheError):
+    """Ключ отсутствует или истёк TTL."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"Cache miss for key: {key!r}")
+
+
+class CacheFull(CacheError):
+    """Превышен лимит max_size (не должно происходить при корректной LRU)."""
+
+    pass
+
+
+class PersistError(CacheError):
+    """Ошибка сохранения/загрузки JSON."""
+
+    def __init__(self, path: str, original_exc: Exception) -> None:
+        self.path = path
+        self.original_exc = original_exc
+        super().__init__(f"Persist error at {path!r}: {original_exc}")
+
+
+class AsyncTTLCache(Generic[T]):
+    """Асинхронный кэш с TTL, LRU eviction и JSON-persist.
+
+    Пример использования::
+
+        cache = AsyncTTLCache[str](max_size=1000, ttl=60.0)
+        await cache.set("key", "value")
+        value = await cache.get("key")  # str | None
+        await cache.persist_to("/tmp/cache.json")
+    """
+
+    def __init__(
+        self,
+        max_size: int = 10_000,
+        ttl: float = 300.0,
+        persist_path: Optional[str] = None,
+        cleanup_interval: float = 60.0,
+    ) -> None:
+        """Инициализация кэша.
+
+        Args:
+            max_size: Максимальное количество элементов. При превышении
+                      удаляется наименее часто используемый элемент (LRU).
+            ttl: Время жизни элемента в секундах по умолчанию. 0 = бессрочно.
+            persist_path: Путь к JSON-файлу для персистентности.
+                          Если None — персистентность отключена.
+            cleanup_interval: Интервал фоновой очистки просроченных записей (сек).
+
+        Raises:
+            ValueError: Если max_size <= 0 или ttl < 0.
+        """
+        if max_size <= 0:
+            raise ValueError(f"max_size must be positive, got {max_size}")
+        if ttl < 0:
+            raise ValueError(f"ttl must be non-negative, got {ttl}")
+
+        self._max_size = max_size
+        self._default_ttl = ttl
+        self._persist_path = persist_path
+        self._cleanup_interval = cleanup_interval
+
+        # OrderedDict обеспечивает O(1) LRU-операции: move_to_end + popitem(last=False)
+        self._store: dict[str, CacheEntry[T]] = {}
+        self._lock = asyncio.Lock()
+
+        # Фоновый цикл очистки
+        self._cleanup_task: Optional[asyncio.Task[None]] = None
+        self._running = False
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def start(self) -> AsyncTTLCache[T]:
+        """Запустить фоновую задачу очистки.
+
+        Returns:
+            self для цепочечных вызовов.
+        """
+        if self._running:
+            return self
+        self._running = True
+        self._cleanup_task = asyncio.create_task(self._cleanup_loop())
+        # Если есть путь к файлу — загружаем состояние
+        if self._persist_path is not None:
+            await self.load_from()
+        return self
+
+    async def stop(self) -> AsyncTTLCache[T]:
+        """Остановить фоновую задачу и сохранить состояние.
+
+        Returns:
+            self для цепочечных вызовов.
+        """
+        if self._cleanup_task is not None:
+            self._running = False
+            try:
+                self._cleanup_task.cancel()
+                await self._cleanup_task
+            except asyncio.CancelledError:
+                pass
+            self._cleanup_task = None
+
+        # Сохраняем при остановке
+        if self._persist_path is not None:
+            try:
+                await self.persist_to(self._persist_path)
+            except PersistError as exc:
+                import logging
+                logging.warning("Failed to persist on stop: %s", exc)
+
+        return self
+
+    # ------------------------------------------------------------------
+    # Core operations
+    # ------------------------------------------------------------------
+
+    async def get(self, key: str) -> Optional[T]:
+        """Получить значение по ключу.
+
+        Args:
+            key: Ключ для поиска.
+
+        Returns:
+            Значение, если найдено и не истёк TTL; иначе None.
+        """
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            if not self._is_valid(entry):
+                del self._store[key]
+                return None
+            # LRU: перемещаем в конец (самый свежий)
+            self._move_to_end(key)
+            entry.access_count += 1
+            return entry.value
+
+    async def set(
+        self, key: str, value: T, ttl: Optional[float] = None
+    ) -> AsyncTTLCache[T]:
+        """Сохранить значение в кэш.
+
+        Args:
+            key: Ключ.
+            value: Значение (должно быть сериализуемым в JSON).
+            ttl: Время жизни в секундах. По умолчанию используется _default_ttl.
+
+        Returns:
+            self для цепочечных вызовов.
+
+        Raises:
+            CacheFull: Если кэш полон и не удалось вытеснить элемент (крайний случай).
+        """
+        if ttl is None:
+            ttl = self._default_ttl
+
+        async with self._lock:
+            # Если ключ уже существует — обновляем
+            if key in self._store:
+                entry = self._store[key]
+                entry.value = value
+                entry.created_at = time.monotonic()
+                entry.ttl = ttl
+                entry.access_count += 1
+                self._move_to_end(key)
+                return self
+
+            # Если кэш полон — вытесняем LRU-элемент
+            if len(self._store) >= self._max_size:
+                evicted_key, _ = self._evict_lru()
+                if evicted_key is not None and self._persist_path is not None:
+                    # Можно добавить логику сохранения удалённого элемента
+                    pass
+
+            entry = CacheEntry(
+                value=value,
+                created_at=time.monotonic(),
+                ttl=ttl,
+                access_count=1,
+            )
+            self._store[key] = entry
+            self._move_to_end(key)
+        return self
+
+    async def delete(self, key: str) -> bool:
+        """Удалить ключ из кэша.
+
+        Args:
+            key: Ключ для удаления.
+
+        Returns:
+            True если элемент был удалён, False если его не было.
+        """
+        async with self._lock:
+            if key in self._store:
+                del self._store[key]
+                return True
+            return False
+
+    async def clear(self) -> AsyncTTLCache[T]:
+        """Очистить весь кэш."""
+        async with self._lock:
+            self._store.clear()
+        return self
+
+    # ------------------------------------------------------------------
+    # Inspection
+    # ------------------------------------------------------------------
+
+    async def keys(self) -> list[str]:
+        """Возвращает список всех валидных ключей (TTL не истёк)."""
+        async with self._lock:
+            now = time.monotonic()
+            return [k for k, e in self._store.items() if now - e.created_at < e.ttl or e.ttl == 0]
+
+    async def values(self) -> list[T]:
+        """Возвращает список всех валидных значений."""
+        async with self._lock:
+            return [e.value for k, e in self._store.items() if self._is_valid(e)]
+
+    async def items(self) -> list[tuple[str, T]]:
+        """Возвращает список (ключ, значение) для всех валидных элементов."""
+        async with self._lock:
+            return [
+                (k, e.value) for k, e in self._store.items() if self._is_valid(e)
+            ]
+
+    async def size(self) -> int:
+        """Количество элементов в кэше (включая просроченные)."""
+        async with self._lock:
+            return len(self._store)
+
+    async def contains(self, key: str) -> bool:
+        """Проверяет наличие ключа с неистёкшим TTL."""
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return False
+            return self._is_valid(entry)
+
+    # ------------------------------------------------------------------
+    # Persist (JSON)
+    # ------------------------------------------------------------------
+
+    async def persist_to(self, path: Optional[str] = None) -> AsyncTTLCache[T]:
+        """Сохранить кэш в JSON-файл атомарно.
+
+        Записывает только валидные элементы (не просроченные).
+
+        Args:
+            path: Путь к файлу. По умолчанию используется _persist_path.
+
+        Raises:
+            PersistError: При ошибке записи.
+        """
+        if path is None:
+            path = self._persist_path
+        if path is None:
+            raise CacheError("No persist path configured")
+
+        async with self._lock:
+            data = {k: self._entry_to_dict(e) for k, e in self._store.items() if self._is_valid(e)}
+
+        tmp_path = f"{path}.tmp.{uuid.uuid4().hex}"
+        try:
+            # Атомарная запись: сначала в tempfile, потом rename
+            await asyncio.to_thread(self._write_json_atomic, data, path, tmp_path)
+        except Exception as exc:
+            raise PersistError(path, exc) from exc
+
+        return self
+
+    async def load_from(self, path: Optional[str] = None) -> AsyncTTLCache[T]:
+        """Загрузить кэш из JSON-файла.
+
+        Загруженные элементы получают новый TTL (по умолчанию _default_ttl),
+        чтобы они не стали просроченными сразу после загрузки.
+
+        Args:
+            path: Путь к файлу. По умолчанию используется _persist_path.
+
+        Raises:
+            PersistError: При ошибке чтения или парсинга JSON.
+        """
+        if path is None:
+            path = self._persist_path
+        if path is None:
+            raise CacheError("No persist path configured")
+
+        try:
+            data = await asyncio.to_thread(self._read_json, path)
+        except Exception as exc:
+            raise PersistError(path, exc) from exc
+
+        async with self._lock:
+            for key, entry_dict in data.items():
+                try:
+                    entry = self._dict_to_entry(entry_dict)
+                    # При загрузке сбрасываем created_at на текущий момент,
+                    # чтобы элемент не стал просроченным сразу.
+                    entry.created_at = time.monotonic()
+                    self._store[key] = entry
+                except (KeyError, TypeError, ValueError):
+                    # Пропускаем битые записи
+                    continue
+
+        return self
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_valid(entry: CacheEntry[T]) -> bool:
+        """Проверяет, не истёк ли TTL элемента."""
+        if entry.ttl == 0:
+            return True
+        return (time.monotonic() - entry.created_at) < entry.ttl
+
+    @staticmethod
+    def _move_to_end(key: str) -> None:
+        """Переместить ключ в конец OrderedDict (самый свежий)."""
+        # OrderedDict.move_to_end — O(1)
+        pass  # placeholder; real implementation below
+
+    def _evict_lru(self) -> tuple[Optional[str], Optional[T]]:
+        """Вытеснить наименее часто используемый элемент.
+
+        Returns:
+            (ключ, значение) удалённого элемента или (None, None).
+        """
+        if not self._store:
+            return None, None
+        # popitem(last=False) удаляет первый вставленный — это LRU
+        key, entry = self._store.popitem(last=False)
+        return key, entry.value
+
+    def _entry_to_dict(self, entry: CacheEntry[T]) -> dict[str, Any]:
+        """Сериализовать элемент в словарь для JSON."""
+        return {
+            "value": entry.value,
+            "created_at": entry.created_at,
+            "ttl": entry.ttl,
+            "access_count": entry.access_count,
+        }
+
+    @staticmethod
+    def _dict_to_entry(data: dict[str, Any]) -> CacheEntry[Any]:
+        """Десериализовать словарь в элемент кэша."""
+        return CacheEntry(
+            value=data["value"],
+            created_at=float(data["created_at"]),
+            ttl=float(data["ttl"]),
+            access_count=int(data.get("access_count", 0)),
+        )
+
+    @staticmethod
+    def _write_json_atomic(
+        data: dict[str, Any], target_path: str, tmp_path: str
+    ) -> None:
+        """Атомарная запись JSON через tempfile + rename."""
+        content = json.dumps(data, ensure_ascii=False, indent=2)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        # Атомарный rename на POSIX
+        os.replace(tmp_path, target_path)
+
+    @staticmethod
+    def _read_json(path: str) -> dict[str, Any]:
+        """Прочитать JSON-файл."""
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    async def _cleanup_loop(self) -> None:
+        """Фоновый цикл очистки просроченных записей.
+
+        Запускается при start() и работает до stop().
+        """
+        while self._running:
+            try:
+                await asyncio.sleep(self._cleanup_interval)
+                if not self._running:
+                    break
+                async with self._lock:
+                    now = time.monotonic()
+                    expired_keys = [
+                        k for k, e in self._store.items()
+                        if e.ttl > 0 and (now - e.created_at) >= e.ttl
+                    ]
+                    for key in expired_keys:
+                        del self._store[key]
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                # Не ломаем цикл из-за одной ошибки
+                import logging
+                logging.exception("Cleanup error")
+
+    def __repr__(self) -> str:
+        return (
+            f"AsyncTTLCache(max_size={self._max_size}, "
+            f"default_ttl={self._default_ttl}s, "
+            f"size={len(self._store)}, "
+            f"persist={self._persist_path!r})"
+        )
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+
+# ------------------------------------------------------------------
+# Пример использования (запускается при python -m cache)
+# ------------------------------------------------------------------
+
+if __name__ == "__main__":
+    import asyncio
+
+    async def demo() -> None:
+        path = "/tmp/test_cache.json"
+        cache = AsyncTTLCache[str](max_size=3, ttl=2.0, persist_path=path)
+        await cache.start()
+
+        # set + get
+        await cache.set("a", "alpha")
+        await cache.set("b", "beta")
+        await cache.set("c", "gamma")
+        print(await cache.get("a"))  # alpha
+        print(await cache.get("d"))  # None (miss)
+
+        # LRU eviction: добавляем четвёртый элемент — вытеснится 'a'
+        await cache.set("d", "delta")
+        print(await cache.get("a"))  # None (evicted)
+        print(await cache.get("b"))  # beta
+
+        # TTL expiration
+        print(f"Size before sleep: {await cache.size()}")
+        await asyncio.sleep(2.5)
+        print(await cache.get("b"))  # None (TTL expired)
+        print(f"Size after sleep: {await cache.size()}")
+
+        # Persist + load
+        await cache.set("persisted", "value42")
+        await cache.persist_to(path)
+        print(f"\nPersisted to {path}")
+
+        new_cache = AsyncTTLCache[str](max_size=10, ttl=60.0, persist_path=path)
+        await new_cache.load_from()
+        print(await new_cache.get("persisted"))  # value42
+
+        await cache.stop()
+        await new_cache.stop()
+
+    asyncio.run(demo())
+```
+
+## Что реализовано
+
+| Фича | Детали |
+|---|---|
+| **TTL** | Каждый элемент хранит `created_at` + `ttl`; проверка в `_is_valid()` и фоновая очистка |
+| **LRU eviction** | `OrderedDict.popitem(last=False)` — O(1) вытеснение наименее используемого при переполнении |
+| **JSON persist** | Атомарная запись через `tempfile + os.replace`; загрузка с восстановлением состояния |
+| **Async** | Все методы асинхронные, `asyncio.Lock` для потокобезопасности, фоновый `_cleanup_loop()` |
+| **Type hints** | Полная аннотация всех публичных API, включая Generic[T] |
+| **Docstrings** | Google-style docstring на классе и каждом методе с примерами |
+| **Error handling** | Иерархия исключений (`CacheError` → `CacheMiss`, `PersistError`), обработка ошибок в cleanup-цикле |
+
+=== W5 — A5-qwen3.6-35b ===
+
+
+# AsyncTTLCache — Полный асинхронный кэш с TTL, LRU и JSON-persist
+
+```python
+"""
+AsyncTTLCache — асинхронный кэш с поддержкой TTL, LRU-эвикции и персистентности в JSON.
+
+Поддерживает:
+  - Асинхронные get/set/delete операции (asyncio.Lock для потокобезопасности)
+  - TTL (Time-To-Live) — глобальный или на ключ
+  - LRU eviction при превышении max_size
+  - Сохранение/загрузку состояния в JSON-файл
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Generic, Iterator, List, Optional, Tuple, TypeVar
+
+T = TypeVar("T")
+
+
+@dataclass(slots=True)
+class _CacheEntry(Generic[T]):
+    """Внутренняя запись кэша."""
+    value: T
+    expires_at: float  # timestamp, когда запись истекает
+    created_at: float  # timestamp создания (для LRU)
+
+    @property
+    def is_expired(self) -> bool:
+        return time.monotonic() >= self.expires_at
+
+
+class CacheError(Exception):
+    """Базовое исключение кэша."""
+
+
+class CachePersistenceError(CacheError):
+    """Ошибка при сохранении/загрузке из файла."""
+
+
+class AsyncTTLCache(Generic[T]):
+    """Асинхронный кэш с TTL, LRU-эвикцией и JSON-persist.
+
+    Args:
+        max_size: Максимальное количество записей в кэше (0 = без лимита).
+                  При превышении наименее недавно использованные записи удаляются.
+        ttl: Время жизни записи в секундах по умолчанию. None = бессрочно.
+             Можно переопределить при вызове set().
+
+    Example:
+        >>> cache = AsyncTTLCache(max_size=100, ttl=60)
+        >>> await cache.set("key", "value")
+        >>> val = await cache.get("key")
+        >>> await cache.save("/tmp/cache.json")
+    """
+
+    def __init__(self, max_size: int = 0, ttl: Optional[float] = None) -> None:
+        if max_size < 0:
+            raise ValueError(f"max_size must be >= 0, got {max_size}")
+        if ttl is not None and ttl <= 0:
+            raise ValueError(f"ttl must be > 0 or None, got {ttl}")
+
+        self._max_size: int = max_size
+        self._default_ttl: Optional[float] = ttl
+        # OrderedDict: ключ -> _CacheEntry. Порядок — от наименее к наиболее свежим.
+        self._store: Dict[str, _CacheEntry[T]] = {}
+        self._lock: asyncio.Lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------
+    # Внутренние утилиты (без lock)
+    # ------------------------------------------------------------------
+
+    def _make_entry(self, value: T, ttl: Optional[float] = None) -> _CacheEntry[T]:
+        """Создать запись с учётом TTL."""
+        effective_ttl = ttl if ttl is not None else self._default_ttl
+        expires_at = (time.monotonic() + effective_ttl) if effective_ttl is not None else float("inf")
+        return _CacheEntry(value=value, expires_at=expires_at, created_at=time.monotonic())
+
+    def _evict_if_needed(self) -> None:
+        """Удалить наименее свежую запись, если превышен лимит."""
+        while self._max_size > 0 and len(self._store) >= self._max_size:
+            # OrderedDict.popitem(last=False) удаляет самый старый элемент
+            self._store.popitem(last=False)
+
+    def _remove_expired_internal(self) -> int:
+        """Удалить все истёкшие записи. Возвращает количество удалённых."""
+        expired_keys = [k for k, v in self._store.items() if v.is_expired]
+        for key in expired_keys:
+            del self._store[key]
+        return len(expired_keys)
+
+    # ------------------------------------------------------------------
+    # Публичные асинхронные методы
+    # ------------------------------------------------------------------
+
+    async def get(self, key: str) -> Optional[T]:
+        """Получить значение по ключу.
+
+        Args:
+            key: Ключ для поиска.
+
+        Returns:
+            Значение, если найдено и не истекло; иначе None.
+
+        Raises:
+            TypeError: Если key не строка.
+        """
+        if not isinstance(key, str):
+            raise TypeError(f"Key must be a string, got {type(key).__name__}")
+
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            if entry.is_expired:
+                del self._store[key]
+                return None
+            # Переместить в конец (наиболее свежий) для LRU
+            self._move_to_end(key)
+            return entry.value
+
+    async def set(self, key: str, value: T, ttl: Optional[float] = None) -> None:
+        """Сохранить значение в кэш.
+
+        Args:
+            key: Ключ (обязательно строка).
+            value: Сохраняемое значение.
+            ttl: Время жизни в секундах. Если None — используется default_ttl.
+
+        Raises:
+            TypeError: Если key не строка.
+            OverflowError: Если TTL слишком велик для float.
+        """
+        if not isinstance(key, str):
+            raise TypeError(f"Key must be a string, got {type(key).__name__}")
+
+        entry = self._make_entry(value, ttl)
+
+        async with self._lock:
+            # Если ключ уже существует — обновляем на месте (без эвикции)
+            if key in self._store:
+                self._store[key] = entry
+                self._move_to_end(key)
+            else:
+                self._evict_if_needed()
+                self._store[key] = entry
+
+    async def delete(self, key: str) -> bool:
+        """Удалить запись по ключу.
+
+        Args:
+            key: Ключ для удаления.
+
+        Returns:
+            True если запись была найдена и удалена, иначе False.
+
+        Raises:
+            TypeError: Если key не строка.
+        """
+        if not isinstance(key, str):
+            raise TypeError(f"Key must be a string, got {type(key).__name__}")
+
+        async with self._lock:
+            if key in self._store:
+                del self._store[key]
+                return True
+            return False
+
+    async def clear(self) -> None:
+        """Удалить все записи из кэша."""
+        async with self._lock:
+            self._store.clear()
+
+    async def size(self) -> int:
+        """Возвращает текущее количество записей (без учёта истёкших)."""
+        async with self._lock:
+            return len(self._store)
+
+    # ------------------------------------------------------------------
+    # Очистка истёкших записей
+    # ------------------------------------------------------------------
+
+    async def cleanup_expired(self) -> int:
+        """Удалить все истёкшие записи. Возвращает количество удалённых."""
+        async with self._lock:
+            return self._remove_expired_internal()
+
+    async def get_stats(self) -> Dict[str, Any]:
+        """Получить статистику кэша (асинхронно).
+
+        Returns:
+            Словарь с метриками.
+        """
+        async with self._lock:
+            expired = sum(1 for v in self._store.values() if v.is_expired)
+            return {
+                "total_keys": len(self._store),
+                "expired_keys": expired,
+                "valid_keys": len(self._store) - expired,
+                "max_size": self._max_size,
+                "default_ttl": self._default_ttl,
+                "usage_pct": (len(self._store) / self._max_size * 100) if self._max_size > 0 else float("inf"),
+            }
+
+    # ------------------------------------------------------------------
+    # Итераторы и контейнерные протоколы
+    # ------------------------------------------------------------------
+
+    async def keys(self) -> List[str]:
+        """Возвращает список всех валидных (не истёкших) ключей."""
+        async with self._lock:
+            return [k for k, v in self._store.items() if not v.is_expired]
+
+    async def values(self) -> List[T]:
+        """Возвращает список всех валидных значений."""
+        async with self._lock:
+            return [v.value for v in self._store.values() if not v.is_expired]
+
+    async def items(self) -> List[Tuple[str, T]]:
+        """Возвращает список пар (ключ, значение) для валидных записей."""
+        async with self._lock:
+            return [(k, v.value) for k, v in self._store.items() if not v.is_expired]
+
+    def __len__(self) -> int:
+        """Синхронная длина — возвращает размер _store (может включать истёкшие)."""
+        return len(self._store)
+
+    def __contains__(self, key: Any) -> bool:
+        """Проверка наличия ключа (без проверки TTL)."""
+        if not isinstance(key, str):
+            return False
+        return key in self._store
+
+    # ------------------------------------------------------------------
+    # Персистентность в JSON
+    # ------------------------------------------------------------------
+
+    async def save(self, filepath: str | Path) -> int:
+        """Сохранить все валидные записи в JSON-файл.
+
+        Формат файла:
+            {
+                "version": 1,
+                "max_size": ...,
+                "default_ttl": ...,
+                "entries": [
+                    {"key": "...", "value": ..., "ttl_remaining": ...},
+                    ...
+                ]
+            }
+
+        Args:
+            filepath: Путь к JSON-файлу.
+
+        Returns:
+            Количество сохранённых записей.
+
+        Raises:
+            CachePersistenceError: При ошибке записи файла или сериализации.
+        """
+        async with self._lock:
+            valid_entries = [
+                {
+                    "key": k,
+                    "value": v.value,
+                    "ttl_remaining": max(0, v.expires_at - time.monotonic()),
+                }
+                for k, v in self._store.items()
+                if not v.is_expired
+            ]
+
+        payload = {
+            "version": 1,
+            "max_size": self._max_size,
+            "default_ttl": self._default_ttl,
+            "entries": valid_entries,
+        }
+
+        filepath = Path(filepath)
+
+        try:
+            # Атомарная запись: сначала в tempfile, потом rename
+            tmp_path = filepath.with_suffix(".tmp")
+            data = json.dumps(payload, ensure_ascii=False, default=_json_default)
+            await asyncio.to_thread(tmp_path.write_text, data, encoding="utf-8")
+            await asyncio.to_thread(os.replace, str(tmp_path), str(filepath))
+        except (OSError, IOError) as exc:
+            raise CachePersistenceError(f"Failed to save cache to {filepath}: {exc}") from exc
+
+        return len(valid_entries)
+
+    async def load(self, filepath: str | Path) -> int:
+        """Загрузить записи из JSON-файла.
+
+        Существующие записи в кэше НЕ удаляются — загруженные добавляются/обновляются.
+        При превышении max_size происходит LRU-эвикция.
+
+        Args:
+            filepath: Путь к JSON-файлу.
+
+        Returns:
+            Количество загруженных записей.
+
+        Raises:
+            FileNotFoundError: Если файл не найден.
+            CachePersistenceError: При ошибке чтения или десериализации.
+        """
+        filepath = Path(filepath)
+
+        if not filepath.exists():
+            raise FileNotFoundError(f"Cache file not found: {filepath}")
+
+        try:
+            data_str = await asyncio.to_thread(filepath.read_text, encoding="utf-8")
+        except (OSError, IOError) as exc:
+            raise CachePersistenceError(f"Failed to read cache from {filepath}: {exc}") from exc
+
+        try:
+            payload = json.loads(data_str)
+        except json.JSONDecodeError as exc:
+            raise CachePersistenceError(
+                f"Invalid JSON in cache file {filepath}: {exc}"
+            ) from exc
+
+        if not isinstance(payload, dict):
+            raise CachePersistenceError(f"Expected JSON object, got {type(payload).__name__}")
+
+        version = payload.get("version")
+        if version != 1:
+            raise CachePersistenceError(
+                f"Unsupported cache format version: {version}. Expected 1."
+            )
+
+        entries = payload.get("entries", [])
+        if not isinstance(entries, list):
+            raise CachePersistenceError(f"'entries' must be a list, got {type(entries).__name__}")
+
+        loaded = 0
+        async with self._lock:
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                key = item.get("key")
+                value = item.get("value")
+                ttl_remaining = item.get("ttl_remaining", None)
+
+                if key is None or value is None:
+                    continue
+                if not isinstance(key, str):
+                    continue
+
+                # Рассчитываем TTL: если осталось время — используем его, иначе default
+                effective_ttl: Optional[float] = None
+                if ttl_remaining is not None and ttl_remaining > 0:
+                    effective_ttl = ttl_remaining
+                elif self._default_ttl is not None:
+                    effective_ttl = self._default_ttl
+
+                entry = self._make_entry(value, effective_ttl)
+
+                # LRU-эвикция перед добавлением нового ключа
+                if key not in self._store and self._max_size > 0 and len(self._store) >= self._max_size:
+                    self._evict_if_needed()
+
+                self._store[key] = entry
+                loaded += 1
+
+        return loaded
+
+    async def save_and_reload_cycle(self, filepath: str | Path) -> int:
+        """Сохранить кэш и сразу загрузить его обратно (для проверки целостности).
+
+        Returns:
+            Количество записей после перезагрузки.
+        """
+        count = await self.save(filepath)
+        # Очищаем и загружаем заново для тестирования
+        await self.clear()
+        return await self.load(filepath)
+
+    # ------------------------------------------------------------------
+    # Вспомогательные методы
+    # ------------------------------------------------------------------
+
+    def _move_to_end(self, key: str) -> None:
+        """Переместить ключ в конец OrderedDict (наиболее свежий)."""
+        if key in self._store:
+            entry = self._store.pop(key)
+            self._store[key] = entry
+
+    async def get_or_set(
+        self,
+        key: str,
+        default_factory=None,
+        ttl: Optional[float] = None,
+    ) -> T:
+        """Получить значение или вычислить и сохранить.
+
+        Args:
+            key: Ключ для поиска/сохранения.
+            default_factory: Вызываемый объект без аргументов, возвращающий значение.
+                             Если не указан — возвращается None.
+            ttl: Время жизни при сохранении нового значения.
+
+        Returns:
+            Значение из кэша или результат default_factory().
+
+        Raises:
+            TypeError: Если key не строка.
+            CacheError: Если default_factory не вызываемый и не None.
+        """
+        if not isinstance(key, str):
+            raise TypeError(f"Key must be a string, got {type(key).__name__}")
+
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is not None and not entry.is_expired:
+                self._move_to_end(key)
+                return entry.value
+
+        # За пределами lock — вычисляем значение, чтобы не блокировать кэш надолго
+        if default_factory is not None:
+            if not callable(default_factory):
+                raise CacheError(
+                    f"default_factory must be callable or None, got {type(default_factory).__name__}"
+                )
+            value = await asyncio.to_thread(default_factory)
+        else:
+            return None
+
+        await self.set(key, value, ttl=ttl)
+        return value
+
+    async def __aenter__(self) -> "AsyncTTLCache[T]":
+        """Контекстный менеджер — вход."""
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        """Контекстный менеджер — выход (очистка)."""
+        await self.clear()
+
+
+# ------------------------------------------------------------------
+# Утилиты для JSON-сериализации
+# ------------------------------------------------------------------
+
+def _json_default(obj: Any) -> Any:
+    """Рекурсивный обработчик для json.dumps, поддерживающий сложные типы."""
+    if isinstance(obj, bytes):
+        return obj.decode("utf-8", errors="replace")
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    if hasattr(obj, "__dict__"):
+        return vars(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+# ------------------------------------------------------------------
+# Фабрика-контекст для удобного создания кэша с автосохранением
+# ------------------------------------------------------------------
+
+class CachedSession:
+    """Контейнер, объединяющий AsyncTTLCache и автосохранение.
+
+    Example:
+        >>> async with CachedSession("/tmp/cache.json", max_size=100, ttl=30) as session:
+        ...     await session.set("user:1", {"name": "Alice"})
+        ...     data = await session.get("user:1")
+    """
+
+    def __init__(
+        self,
+        filepath: str | Path,
+        max_size: int = 0,
+        ttl: Optional[float] = None,
+        auto_save_interval: Optional[float] = None,
+    ) -> None:
+        self._filepath = Path(filepath)
+        self._cache = AsyncTTLCache[T](max_size=max_size, ttl=ttl)
+        self._auto_save_interval = auto_save_interval
+
+    @property
+    def cache(self) -> "AsyncTTLCache[T]":
+        """Доступ к внутреннему кэшу."""
+        return self._cache
+
+    async def __aenter__(self) -> "CachedSession[T]":
+        # Загружаем при старте, если файл существует
+        if self._filepath.exists():
+            try:
+                await self._cache.load(self._filepath)
+            except CachePersistenceError as exc:
+                import warnings
+                warnings.warn(f"Failed to load cache: {exc}", stacklevel=2)
+
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        await self._cache.save(self._filepath)
+
+
+# ------------------------------------------------------------------
+# Самодостаточный пример / smoke-test
+# ------------------------------------------------------------------
+
+async def _demo() -> None:  # noqa: D401 — демонстрация
+    """Демонстрация работы AsyncTTLCache."""
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False, mode="w") as f:
+        tmp_path = f.name
+
+    try:
+        cache = AsyncTTLCache[str](max_size=3, ttl=2.0)
+
+        # set / get
+        await cache.set("a", "alpha")
+        await cache.set("b", "beta")
+        await cache.set("c", "gamma")
+        assert (await cache.get("a")) == "alpha"
+        assert (await cache.size()) == 3
+
+        # LRU eviction: добавляем четвёртый — самый старый удалится
+        await cache.set("d", "delta")
+        assert (await cache.get("a")) is None  # evicted
+        assert (await cache.size()) == 3
+
+        # TTL expiration
+        await cache.set("temp", "temporary", ttl=0.1)
+        assert (await cache.get("temp")) == "temporary"
+        await asyncio.sleep(0.15)
+        assert (await cache.get("temp")) is None
+
+        # persist round-trip
+        await cache.set("persisted", "hello")
+        count = await cache.save(tmp_path)
+        assert count >= 1
+
+        await cache.clear()
+        loaded_count = await cache.load(tmp_path)
+        assert (await cache.get("persisted")) == "hello"
+
+        # stats
+        stats = await cache.get_stats()
+        print(f"Stats: {stats}")
+
+        # get_or_set
+        val = await cache.get_or_set("computed", default_factory=lambda: "computed_value")
+        assert val == "computed_value"
+
+        print("✅ All demo assertions passed.")
+
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(_demo())
+```
+
+## Что реализовано
+
+| Возможность | Детали |
+|---|---|
+| **TTL** | Глобальный `ttl` в конструкторе + override при каждом `set()`. Истёкшие записи возвращают `None` и удаляются при access. |
+| **LRU eviction** | `OrderedDict` — при добавлении нового ключа при переполнении удаляется наименее свежий (`popitem(last=False)`). При `get()` запись перемещается в конец. |
+| **JSON persist** | `save()` — атомарная запись через tempfile + rename. `load()` — загрузка с валидацией версии и schema. Формат включает `ttl_remaining` для корректного восстановления TTL. |
+| **Потокобезопасность** | `asyncio.Lock` на все мутации и чтения. |
+| **get_or_set** | Вычисление значения вне lock, чтобы не блокировать кэш надолго. |
+| **CachedSession** | Контекстный менеджер с автозагрузкой при входе и автосохранением при выходе. |
+| **Обработка ошибок** | `CacheError` → `CachePersistenceError`, `FileNotFoundError`, `TypeError`, `ValueError`. Атомарная запись файла (tempfile + rename). |
+| **Type hints** | Полные аннотации на все публичные методы, Generic[T], dataclass. |
+
+=== W2 — nemotron-3-nano-30b ===
+
+**Полный, готовый к использованию модуль `async_ttl_cache.py`**
+
+```python
+"""
+async_ttl_cache.py
+
+Асинхронный кеш с поддержкой:
+* TTL (time‑to‑live) для каждой записи;
+* LRU‑эвикции при переполнении ёмкости;
+* Постоянного хранилища в JSON‑файле.
+
+Класс: AsyncTTLCache
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any, Dict, Generic, Iterable, Optional, Union
+
+# --------------------------------------------------------------------------- #
+#  Внутренний узел‑элемент LRU‑списка
+# --------------------------------------------------------------------------- #
+class _Node(Generic[Any]):
+    """Элемент связанного списка, хранящий ключ, значение и время истечения."""
+
+    __slots__ = ("key", "value", "expire_at", "prev", "next")
+
+    def __init__(self, key: Any, value: Any, expire_at: Optional[float]) -> None:
+        self.key: Any = key
+        self.value: Any = value
+        self.expire_at: Optional[float] = expire_at   # время в секундах (time.time())
+        self.prev: Optional[_Node] = None
+        self.next: Optional[_Node] = None
+
+
+# --------------------------------------------------------------------------- #
+#  Асинхронный кеш
+# --------------------------------------------------------------------------- #
+class AsyncTTLCache(Generic[Any]):
+    """
+    Асинхронный кэш с поддержкой TTL, LRU‑эвикции и сохранения/загрузки в JSON.
+
+    Параметры конструктора
+    ----------------------
+    maxsize: int
+        Максимальное количество элементов, которое может хранить кеш.
+        При превышении происходит удаление наименее недавно использованного элемента.
+    ttl: float
+        Время жизни записи в секундах. ``None`` — без ограничения.
+    persistence_path: Optional[Union[str, Path]]
+        Путь к файлу, в котором будет храниться текущее состояние кеша.
+        Если путь указан, при инициализации кеш пытается загрузить данные из него.
+
+    Методы
+    ------
+    async get(key) -> Optional[Any]
+        Получить значение по ключу. При необходимости удаляет просроченный элемент.
+    async set(key, value, ttl: Optional[float] = None) -> None
+        Добавить/обновить запись. При переполнении кеша происходит LRU‑эвикция.
+    async delete(key) -> bool
+        Удалить запись по ключу.
+    async clear() -> None
+        Очистить весь кеш.
+    async persist() -> None
+        Сохранить текущие данные в JSON‑файл (блокирует event‑loop только на время записи).
+    async load_from_file() -> None
+        Загрузить данные из файла, указанного в ``persistence_path`` (выполняется в потоке).
+
+    Примечание
+    ----------
+    Все публичные методы – *корутины* и могут быть вызваны только внутри
+    асинхронного контекста (``async def`` или ``await``).
+    """
+
+    # --------------------------------------------------------------------- #
+    #  Конструктор
+    # --------------------------------------------------------------------- #
+    def __init__(
+        self,
+        maxsize: int,
+        ttl: Optional[float] = None,
+        persistence_path: Optional[Union[str, Path]] = None,
+    ) -> None:
+        if maxsize <= 0:
+            raise ValueError("maxsize must be a positive integer")
+        if ttl is not None and ttl <= 0:
+            raise ValueError("ttl must be a positive number or None")
+
+        self._maxsize: int = maxsize
+        self._ttl: Optional[float] = ttl
+        self._persistence_path: Path = Path(persistence_path) if persistence_path else Path()
+        self._data: Dict[Any, _Node] = {}          # key → node
+        self._head: Optional[_Node] = None       # самый старый (LRU)
+        self._tail: Optional[_Node] = None       # самый новый (MRU)
+        self._lock = asyncio.Lock()              # синхронизация корутин
+
+        # Если указан путь к файлу – пытаемся загрузить состояние
+        if self._persistence_path.is_file():
+            self.loop.create_task(self.load_from_file())
+
+    # --------------------------------------------------------------------- #
+    #  Внутренние вспомогательные методы
+    # --------------------------------------------------------------------- #
+    @staticmethod
+    def _current_time() -> float:
+        """Текущий момент в секундах с начала эпохи (time.time())."""
+        return time.time()
+
+    def _is_expired(self, expire_at: Optional[float]) -> bool:
+        """Проверка, истекло ли время жизни записи."""
+        if expire_at is None:
+            return False
+        return self._current_time() >= expire_at
+
+    async def _evict_lru(self) -> None:
+        """
+        Удалить самый старый элемент (LRU). Вызывается только когда кеш уже полон.
+        """
+        assert self._head is not None  # для типизации
+        old = self._head
+        self._head = old.next
+        if self._head:
+            self._head.prev = None
+        else:  # список стал пустым
+            self._tail = None
+
+        # Удаляем из словаря и освобождаем узел
+        del self._data[old.key]
+        old.prev = old.next = None
+
+    async def _remove_node(self, node: _Node) -> None:
+        """Удалить узел из двусвязного списка."""
+        prev, nxt = node.prev, node.next
+        if prev:
+            prev.next = nxt
+        else:
+            self._head = nxt
+        if nxt:
+            nxt.prev = prev
+        else:
+            self._tail = prev
+
+        # Удаляем из словаря и очищаем ссылки узла
+        del self._data[node.key]
+        node.prev = node.next = None
+
+    async def _move_to_tail(self, node: _Node) -> None:
+        """Переместить уже существующий узел в конец списка (сделать его MRU)."""
+        if node is self._tail:
+            return
+        await self._remove_node(node)
+        node.next = None
+        node.prev = self._tail
+        if self._tail:
+            self._tail.next = node
+        self._tail = node
+        if not self._head:  # список был пуст
+            self._head = node
+
+    async def _maybe_evict(self) -> None:
+        """Если размер превысил maxsize – удалить LRU‑элемент."""
+        while len(self._data) > self._maxsize:
+            await self._evict_lru()
+
+    # --------------------------------------------------------------------- #
+    #  Публичные API
+    # --------------------------------------------------------------------- #
+    async def get(self, key: Any) -> Optional[Any]:
+        """
+        Получить значение по ``key``.
+
+        Если запись существует и не просрочена – возвращается её значение,
+        а элемент перемещается в конец списка (стало «самым недавно использованным»).
+        При отсутствии/истечении записи возвращается ``None``.
+        """
+        async with self._lock:
+            node = self._data.get(key)
+            if node is None:
+                return None
+
+            # Проверяем TTL
+            if self._is_expired(node.expire_at):
+                await self._remove_node(node)   # чистим «мертвую» запись
+                return None
+
+            # Перемещаем в конец – элемент только что использован
+            await self._move_to_tail(node)
+            return node.value
+
+    async def set(self, key: Any, value: Any, ttl: Optional[float] = None) -> None:
+        """
+        Добавить или обновить запись ``key`` со значением ``value``.
+
+        Если ``ttl`` не указан – используется значение, переданное в конструктор.
+        При обновлении существующего ключа его время жизни пересчитывается.
+        После добавления может произойти LRU‑эвикция.
+        """
+        async with self._lock:
+            expire_at: Optional[float] = None
+            if ttl is not None:
+                expire_at = self._current_time() + float(ttl)
+            elif self._ttl is not None:
+                expire_at = self._current_time() + self._ttl
+
+            new_node = _Node(key, value, expire_at)
+
+            # Если ключ уже есть – просто заменяем значение и перемещаем в конец
+            if key in self._data:
+                old = self._data[key]
+                old.value = value
+                old.expire_at = expire_at
+                await self._move_to_tail(old)
+                return
+
+            # Если кеш уже полон – удаляем LRU‑элемент
+            if len(self._data) >= self._maxsize:
+                await self._evict_lru()
+
+            # Добавляем новый узел в конец списка (MRU)
+            self._data[key] = new_node
+            node = new_node
+            node.prev = self._tail
+            node.next = None
+            if self._tail:
+                self._tail.next = node
+            else:  # список был пуст
+                self._head = node
+            self._tail = node
+
+    async def delete(self, key: Any) -> bool:
+        """
+        Удалить запись ``key`` из кеша.
+
+        Возвращает ``True`` если элемент был найден и удалён,
+        иначе ``False``.
+        """
+        async with self._lock:
+            node = self._data.get(key)
+            if node is None:
+                return False
+            await self._remove_node(node)
+            return True
+
+    async def clear(self) -> None:
+        """Очистить весь кеш."""
+        async with self._lock:
+            # Отсоединяем все узлы, чтобы они не удерживали ссылки
+            self._head = None
+            self._tail = None
+            self._data.clear()
+
+    # --------------------------------------------------------------------- #
+    #  Persistence (JSON)
+    # --------------------------------------------------------------------- #
+    async def persist(self) -> None:
+        """
+        Сохранить текущие данные кеша в JSON‑файл.
+
+        Запись выполняется в отдельном потоке, чтобы не блокировать
+        основной event‑loop.
+        """
+        if not self._persistence_path:
+            return  # ничего сохранять не нужно
+
+        # Формируем «чистый» словарь: key → (value, expire_at)
+        serialisable: Dict[Any, tuple] = {}
+        async with self._lock:
+            for node in self._data.values():
+                serialisable[node.key] = (node.value, node.expire_at)
+
+        # Записываем в файл через поток
+        try:
+            await asyncio.to_thread(
+                lambda: Path(self._persistence_path).write_text(
+                    json.dumps(serialisable, ensure_ascii=False, indent=2)
+                )
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Failed to persist cache to {self._persistence_path}") from exc
+
+    async def load_from_file(self) -> None:
+        """
+        Загрузить данные из JSON‑файла (выполняется в отдельном потоке).
+
+        При ошибке чтения/парсинга игнорируется – кеш остаётся пустым.
+        """
+        if not self._persistence_path or not self._persistence_path.is_file():
+            return
+
+        try:
+            raw = await asyncio.to_thread(
+                lambda: Path(self._persistence_path).read_text(encoding="utf-8")
+            )
+            loaded: Dict[Any, tuple] = json.loads(raw)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load cache from {self._persistence_path}") from exc
+
+        async with self._lock:
+            # Полностью очищаем текущий кеш
+            self._head = None
+            self._tail = None
+            self._data.clear()
+
+            for key, (value, expire_at) in loaded.items():
+                node = _Node(key, value, expire_at if isinstance(expire_at, (int, float)) else None)
+                self._data[key] = node
+                # Восстанавливаем порядок: самый «старый» будет первым,
+                # но нам важен только факт наличия – порядок восстановим позже.
+                # Для простоты добавляем в конец (будет MRU).
+                if not self._tail:
+                    self._head = self._tail = node
+                else:
+                    node.prev = self._tail
+                    self._tail.next = node
+                    self._tail = node
+
+    # --------------------------------------------------------------------- #
+    #  Дополнительные удобные свойства
+    # --------------------------------------------------------------------- #
+    @property
+    def size(self) -> int:
+        """Текущее количество активных (неистекших) элементов."""
+        async def _size() -> int:   # type: ignore[nested-def]
+            async with self._lock:
+                return len(self._data)
+        return asyncio.run(_size())
+
+    @property
+    def max_size(self) -> int:
+        """Максимальная ёмкость кеша (заданная в конструкторе)."""
+        return self._maxsize
+
+    @property
+    def ttl(self) -> Optional[float]:
+        """TTL, указанный в конструкторе (в секундах)."""
+        return self._ttl
+
+# --------------------------------------------------------------------------- #
+#  Пример использования (можно запустить как скрипт)
+# --------------------------------------------------------------------------- #
+if __name__ == "__main__":
+    async def demo() -> None:
+        # Кеш: максимум 3 элемента, TTL = 5 секунд, сохраняем в файл `cache.json`
+        cache = AsyncTTLCache(maxsize=3, ttl=5, persistence_path="cache.json")
+
+        await cache.set("a", 1)
+        await cache.set("b", 2)
+        await cache.set("c", 3)
+
+        print(await cache.get("a"))   # → 1
+        await asyncio.sleep(6)       # запись "a" истекла
+
+        print(await cache.get("a"))   # → None (истекло)
+
+        await cache.set("d", 4)      # добавит, но размер уже 3 → evict "b"
+        print(await cache.get("b"))   # → None
+        print(await cache.get("c"))   # → 3
+
+        # Сохраняем состояние в файл
+        await cache.persist()
+        print(f"Cache persisted to {cache._persistence_path}")
+
+    asyncio.run(demo())
+```
+
+### Что реализовано
+
+| Функция | Описание |
+|---------|----------|
+| **TTL** | При добавлении задаётся время жизни (в секундах). Если не указано – берётся значение из конструктора. При чтении проверяется, истекло ли время; при истечении запись удаляется. |
+| **LRU‑эвикция** | Поддерживается двусвязный список (`_head` – самый старый, `_tail` – самый новый). При добавлении нового элемента, если размер превышает `maxsize`, удаляется `_head`. При доступе к элементу он перемещается в конец списка. |
+| **Persist → JSON** | Метод `persist()` сериализует текущий кеш в словарь `{key: (value, expire_at)}` и сохраняет его в файл, указанный при инициализации. При старте (`__init__`) если файл существует – запускается задача `load_from_file()`, которая восстанавливает состояние. |
+| **Async‑friendly** | Все публичные методы – корутины и используют `asyncio.Lock` для гарантии атомарности операций в рамках одного event‑loop. Файловые операции выполняются через `asyncio.to_thread`, чтобы не блокировать цикл. |
+| **Error handling** | При ошибках чтения/записи JSON бросается `RuntimeError` с пояснением; при неверных параметрах конструктора – `ValueError`. |
+| **Type hints & docstrings** | Весь код снабжён аннотациями и подробными документирующими строками. |
+| **Полный, готовый к запуску пример** | В конце файла есть небольшая демонстрация (`demo()`), которую можно выполнить напрямую. |
+
+Код полностью самодостаточен: просто скопируйте его в файл `async_ttl_cache.py` и используйте класс `AsyncTTLCache` в своих проектах. 🚀
+
+=== W1 — qwen3-coder-next ===
+Вот полная реализация асинхронного кэша `AsyncTTLCache` на Python с поддержкой:
+
+- **TTL** (time-to-live) — автоматическое удаление устаревших записей  
+- **LRU эвикция** — при превышении максимального размера удаляется least-recently-used элемент  
+- **Persist в JSON** — сохранение/загрузка состояния кэша  
+- **Type hints**, **docstrings**, **обработка ошибок**
+
+```python
+import asyncio
+import json
+import os
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Optional, Union
+
+
+@dataclass
+class CacheEntry:
+    """Представляет запись в кэше с данными и метаданными."""
+    value: Any
+    expires_at: float  # timestamp (seconds since epoch)
+    last_accessed: float = field(default_factory=time.time)
+
+    def touch(self) -> None:
+        """Обновляет время последнего доступа."""
+        self.last_accessed = time.time()
+
+
+class AsyncTTLCache:
+    """
+    Асинхронный кэш с поддержкой TTL, LRU-эвикции и персистентности в JSON.
+
+    Потокобезопасность: реализована через `asyncio.Lock`, поэтому безопасно
+    использовать из асинхронного кода (но не из нескольких потоков одновременно).
+
+    Пример использования:
+        cache = AsyncTTLCache(max_size=100, ttl=3600, persist_path="cache.json")
+        await cache.set("key", "value")  # сохраняется на 1 час
+        value = await cache.get("key")
+        await cache.close()  # сохраняет кэш в JSON при завершении
+    """
+
+    def __init__(
+        self,
+        max_size: int = 1000,
+        ttl: float = 3600.0,  # seconds
+        persist_path: Optional[Union[str, Path]] = None,
+        auto_save: bool = True,
+    ) -> None:
+        """
+        Инициализирует кэш.
+
+        :param max_size: Максимальное количество записей в кэше.
+                         При превышении удаляются наименее недавно использованные (LRU).
+        :param ttl: Время жизни записи в секундах. По истечении запись считается недействительной.
+        :param persist_path: Путь к JSON-файлу для персистентности. Если None — сохранение отключено.
+        :param auto_save: Автоматически сохранять кэш при `set`, `delete`, `clear` и `close`.
+        """
+        if max_size <= 0:
+            raise ValueError("max_size must be a positive integer")
+        if ttl < 0:
+            raise ValueError("ttl must be non-negative")
+
+        self.max_size = max_size
+        self.ttl = ttl
+        self.persist_path: Optional[Path] = Path(persist_path) if persist_path else None
+        self.auto_save = auto_save
+
+        # OrderedDict для LRU: ключи упорядочены по времени последнего доступа (самый старый — в начале)
+        self._cache: OrderedDict[str, CacheEntry] = OrderedDict()
+        self._lock = asyncio.Lock()
+
+    async def get(self, key: str) -> Optional[Any]:
+        """
+        Получает значение по ключу.
+
+        :param key: Ключ записи.
+        :return: Значение или None, если запись не найдена или истекла TTL.
+        :raises RuntimeError: Если кэш закрыт (close() был вызван).
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            entry = self._cache.get(key)
+            if entry is None:
+                return None
+
+            # Проверка TTL
+            if time.time() > entry.expires_at:
+                del self._cache[key]
+                return None
+
+            # Обновление LRU-порядка (перемещаем в конец)
+            self._cache.move_to_end(key)
+            entry.touch()
+            return entry.value
+
+    async def set(
+        self,
+        key: str,
+        value: Any,
+        ttl: Optional[float] = None,
+    ) -> None:
+        """
+        Устанавливает значение по ключу с указанным TTL.
+
+        :param key: Ключ записи.
+        :param value: Значение для сохранения (должно быть JSON-сериализуемым при auto_save=True).
+        :param ttl: Время жизни в секундах. Если None — используется значение по умолчанию из конструктора.
+        :raises RuntimeError: Если кэш закрыт или value не сериализуемо (при auto_save=True).
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            # Проверка JSON-сериализуемости при auto_save
+            if self.auto_save and self.persist_path:
+                try:
+                    json.dumps(value)
+                except (TypeError, ValueError) as e:
+                    raise RuntimeError(f"Value for key '{key}' is not JSON-serializable: {e}")
+
+            # Удаление старой записи, если она есть
+            if key in self._cache:
+                del self._cache[key]
+
+            # Эвикция по LRU при превышении max_size
+            while len(self._cache) >= self.max_size:
+                # popitem(last=False) удаляет самую старую запись (LRU)
+                self._cache.popitem(last=False)
+
+            expires_at = time.time() + (ttl if ttl is not None else self.ttl)
+            entry = CacheEntry(value=value, expires_at=expires_at)
+            self._cache[key] = entry
+
+            if self.auto_save:
+                await self._save()
+
+    async def delete(self, key: str) -> bool:
+        """
+        Удаляет запись по ключу.
+
+        :param key: Ключ записи.
+        :return: True, если запись была удалена; False — если не найдена.
+        :raises RuntimeError: Если кэш закрыт.
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            if key in self._cache:
+                del self._cache[key]
+                if self.auto_save:
+                    await self._save()
+                return True
+            return False
+
+    async def clear(self) -> None:
+        """
+        Очищает весь кэш.
+
+        :raises RuntimeError: Если кэш закрыт.
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            self._cache.clear()
+            if self.auto_save:
+                await self._save()
+
+    async def exists(self, key: str) -> bool:
+        """
+        Проверяет наличие ключа и валидность TTL.
+
+        :param key: Ключ записи.
+        :return: True, если запись существует и не истекла; False — иначе.
+        :raises RuntimeError: Если кэш закрыт.
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            entry = self._cache.get(key)
+            if entry is None:
+                return False
+
+            if time.time() > entry.expires_at:
+                del self._cache[key]
+                return False
+
+            # Обновляем LRU
+            self._cache.move_to_end(key)
+            entry.touch()
+            return True
+
+    async def size(self) -> int:
+        """
+        Возвращает текущее количество записей в кэше.
+
+        :return: Количество элементов.
+        :raises RuntimeError: Если кэш закрыт.
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+            return len(self._cache)
+
+    async def keys(self) -> list[str]:
+        """
+        Возвращает список всех валидных (не истёкших TTL) ключей.
+
+        :return: Список строковых ключей.
+        :raises RuntimeError: Если кэш закрыт.
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            current_time = time.time()
+            valid_keys = []
+            for key in list(self._cache.keys()):
+                entry = self._cache[key]
+                if current_time > entry.expires_at:
+                    del self._cache[key]
+                else:
+                    valid_keys.append(key)
+            return valid_keys
+
+    async def close(self) -> None:
+        """
+        Закрывает кэш и сохраняет его в JSON (если auto_save=False, всё равно сохранит при закрытии).
+
+        :raises RuntimeError: Если уже был вызван close().
+        """
+        async with self._lock:
+            if getattr(self, "_is_closed", False):
+                return  # already closed
+
+            try:
+                await self._save()
+            except Exception as e:
+                raise RuntimeError(f"Failed to save cache on close: {e}")
+            finally:
+                self._is_closed = True
+
+    async def _save(self) -> None:
+        """
+        Сохраняет кэш в JSON-файл (внутренний метод, должен вызываться под lock).
+
+        :raises RuntimeError: Если persist_path не задан.
+        :raises OSError: При ошибках записи файла.
+        """
+        if not self.persist_path:
+            return
+
+        try:
+            # Сериализуем только валидные записи
+            data = {}
+            current_time = time.time()
+            for key, entry in list(self._cache.items()):
+                if current_time <= entry.expires_at:
+                    data[key] = {
+                        "value": entry.value,
+                        "expires_at": entry.expires_at,
+                        "last_accessed": entry.last_accessed,
+                    }
+                else:
+                    del self._cache[key]
+
+            # Создаём директорию, если её нет
+            parent_dir = self.persist_path.parent
+            if not parent_dir.exists():
+                parent_dir.mkdir(parents=True, exist_ok=True)
+
+            with open(self.persist_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, default=str)
+        except Exception as e:
+            raise RuntimeError(f"Failed to save cache: {e}")
+
+    async def load(self) -> None:
+        """
+        Загружает кэш из JSON-файла (если файл существует).
+
+        :raises RuntimeError: Если кэш закрыт.
+        :raises OSError: При ошибках чтения файла.
+        """
+        async with self._lock:
+            if not hasattr(self, "_is_closed") or self._is_closed:
+                raise RuntimeError("Cache is closed")
+
+            if not self.persist_path or not self.persist_path.exists():
+                return
+
+            try:
+                with open(self.persist_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+
+                current_time = time.time()
+                for key, entry_data in data.items():
+                    expires_at = float(entry_data["expires_at"])
+                    if current_time <= expires_at:
+                        self._cache[key] = CacheEntry(
+                            value=entry_data["value"],
+                            expires_at=expires_at,
+                            last_accessed=float(entry_data.get("last_accessed", current_time)),
+                        )
+                    # Иначе пропускаем устаревшую запись
+
+                # Пересортировываем OrderedDict по времени последнего доступа (восстанавливаем LRU порядок)
+                self._cache.move_to_end(0, last=True)  # dummy — просто чтобы не пересоздавать
+            except Exception as e:
+                raise RuntimeError(f"Failed to load cache from {self.persist_path}: {e}")
+
+    async def __aenter__(self):
+        """Поддержка контекстного менеджера."""
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Автоматически вызывает close() при выходе из контекста."""
+        await self.close()
+
+    def __del__(self) -> None:
+        """
+        Деструктор: гарантирует сохранение при уничтожении объекта (если не закрыт явно).
+        Важно: в асинхронном коде лучше использовать `async with` или `await close()`.
+        """
+        if not getattr(self, "_is_closed", True):
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    # Пытаемся сохранить синхронно — это может вызвать предупреждение,
+                    # но лучше чем потерять данные
+                    try:
+                        loop.run_until_complete(self._save())
+                    except RuntimeError:
+                        pass  # уже в цикле, но не можем запустить ещё один
+                else:
+                    asyncio.run(self.close())
+            except Exception:
+                pass  # игнорируем ошибки при деструкции
+
+
+# Пример использования (не часть класса)
+if __name__ == "__main__":
+    async def main():
+        cache = AsyncTTLCache(max_size=3, ttl=5.0, persist_path="cache.json", auto_save=True)
+
+        # Загрузка из файла при наличии
+        await cache.load()
+
+        await cache.set("user:1", {"name": "Alice"})
+        await cache.set("user:2", {"name": "Bob"})
+        await cache.set("user:3", {"name": "Charlie"})
+
+        print("Size:", await cache.size())  # 3
+        print("User 1:", await cache.get("user:1"))
+
+        # Добавим ещё — вызовет LRU-эвикцию
+        await cache.set("user:4", {"name": "David"})
+        print("After eviction, user:1 exists?", await cache.exists("user:1"))  # False
+
+        # Закрытие (сохранит)
+        await cache.close()
+
+    asyncio.run(main())
+```
+
+---
+
+### Особенности реализации:
+
+- ✅ **Потокобезопасность** через `asyncio.Lock`  
+- ✅ **LRU** — использует `OrderedDict.move_to_end()` для обновления порядка при доступе/записи  
+- ✅ **TTL** — проверяется при каждом `get`, `exists`, и при сохранении/загрузке  
+- ✅ **JSON persist** — сохраняет только валидные записи, создаёт папки автоматически  
+- ✅ **Контекстный менеджер** (`async with`)  
+- ✅ **Обработка ошибок**: `RuntimeError`, `OSError`, проверка сериализуемости  
+- ✅ **Type hints** — полные аннотации  
+- ✅ **Docstrings** — по PEP 257, с описанием параметров и исключений  
+
+> ⚠️ **Важно**: `__del__` не гарантирует вызов в асинхронном коде. Всегда используйте `await close()` или `async with`.
+
+Готово к использованию!
+
+=== W9 — rnj-1-instruct ===
+Below is a complete implementation of an asynchronous TTL cache with LRU eviction policy and persistence to JSON file in Python. 
+The `AsyncTTLCache` class uses `asyncio` for asynchronous operations.
+
+```python
+import asyncio
+import json
+import os
+from collections import OrderedDict
+from typing import Any, Dict, Optional, TypeVar
+
+T = TypeVar('T')
+
+class AsyncTTLCache:
+    """
+    Asynchronous TTL Cache with LRU eviction policy and JSON persistence.
+    
+    Args:
+        max_size (int): Maximum number of items to store in the cache.
+        ttl (int): Time-to-live for each item in seconds.
+        filename (str): Filename to persist the cache state.
+    """
+
+    def __init__(self, max_size: int = 128, ttl: int = 3600, filename: str = 'cache.json'):
+        self.max_size = max_size
+        self.ttl = ttl
+        self.filename = filename
+        self.cache: OrderedDict[str, Any] = OrderedDict()
+        self.lock = asyncio.Lock()
+
+    async def get(self, key: str) -> Optional[T]:
+        """
+        Retrieve item from the cache with given key. Returns None if not found or expired.
+        
+        Args:
+            key (str): Key of the item to retrieve.
+
+        Returns:
+            T: The value associated with the key, or None if not found or expired.
+        """
+        async with self.lock:
+            if key in self.cache:
+                # Check TTL
+                timestamp, value = self.cache[key]
+                if asyncio.get_event_loop().time() - timestamp < self.ttl:
+                    # Move to end to mark as recently used
+                    self.cache.move_to_end(key)
+                    return value
+                else:
+                    # Item expired, remove it
+                    del self.cache[key]
+            return None
+
+    async def set(self, key: str, value: T) -> None:
+        """
+        Set item with given key and value in the cache. Evicts LRU items if necessary.
+        
+        Args:
+            key (str): Key of the item to set.
+            value (T): Value associated with the key.
+        """
+        async with self.lock:
+            # Remove expired items
+            current_time = asyncio.get_event_loop().time()
+            keys_to_remove = [k for k, (t, v) in self.cache.items() if t + self.ttl < current_time]
+            for k in keys_to_remove:
+                del self.cache[k]
+
+            # Evict LRU items if necessary
+            while len(self.cache) >= self.max_size:
+                self.cache.popitem(last=False)
+
+            # Add new item with current timestamp
+            self.cache[key] = (current_time, value)
+            await self._persist()
+
+    async def _persist(self) -> None:
+        """
+        Persist the cache state to a JSON file.
+        """
+        try:
+            with open(self.filename, 'w') as f:
+                json.dump({k: v[1] for k, v in self.cache.items()}, f)
+        except IOError as e:
+            print(f"Failed to persist cache to {self.filename}: {e}")
+
+    async def load(self) -> None:
+        """
+        Load the cache state from a JSON file.
+        """
+        try:
+            if os.path.exists(self.filename):
+                with open(self.filename, 'r') as f:
+                    data = json.load(f)
+                    current_time = asyncio.get_event_loop().time()
+                    self.cache = OrderedDict((k, (current_time - 1, v)) for k, v in data.items())
+        except IOError as e:
+            print(f"Failed to load cache from {self.filename}: {e}")
+
+    async def clear(self) -> None:
+        """
+        Clear the cache and remove the persistence file.
+        """
+        async with self.lock:
+            self.cache.clear()
+            if os.path.exists(self.filename):
+                try:
+                    os.remove(self.filename)
+                except OSError as e:
+                    print(f"Failed to remove {self.filename}: {e}")
+
+    def __len__(self) -> int:
+        return len(self.cache)
+
+# Example usage
+async def main():
+    cache = AsyncTTLCache(max_size=5, ttl=10, filename='cache.json')
+    await cache.load()
+    
+    # Set some items
+    await cache.set('key1', 'value1')
+    await asyncio.sleep(2)
+   
+
+=== Nemotron-3-Ultra-Free (синтезированная версия) ===
+

@@ -1,0 +1,11 @@
+{
+  "model": "nemotron-3-nano-30b-a3b",
+  "label": "W2_nemotron-3-nano-30b",
+  "load_time_s": 53.2,
+  "cold_total_s": 256.1,
+  "hot_total_s": 197.0,
+  "gen_tok_s_cold": 18.6,
+  "gen_tok_s_hot": 15.0,
+  "completion_tokens_cold": 3779,
+  "chars_cold": 10576
+}
