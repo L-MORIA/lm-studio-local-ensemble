@@ -65,12 +65,12 @@ ARBITER_PROMPT = """Ты — арбитр-синтезатор кода. Тво�
 === ПРОВЕРКА ===
 ..."""
 
-def lm_request(model, prompt, max_tok=8000, timeout=1500):
+def lm_request(model, prompt, max_tok=20000, timeout=1500):
     p = json.dumps({"model":model,"messages":[{"role":"user","content":prompt}],"max_tokens":max_tok,"temperature":0.3,"stream":False}).encode()
     with urllib.request.urlopen(urllib.request.Request(LM_API, data=p, headers={"Content-Type":"application/json"}), timeout=timeout) as r:
         return json.loads(r.read())
 
-def ollama_request(model, prompt, max_tok=10000, timeout=300):
+def ollama_request(model, prompt, max_tok=20000, timeout=600):
     p = json.dumps({"model":model,"messages":[{"role":"user","content":prompt}],"stream":False,"options":{"num_ctx":65536,"temperature":0.2}}).encode()
     r = subprocess.run(["curl","-s","--max-time",str(timeout),"-X","POST","-H","Content-Type: application/json; charset=utf-8","--data-binary","-",OLLAMA_API], input=p, capture_output=True, text=False, timeout=timeout+10)
     return json.loads(r.stdout.decode("utf-8", errors="ignore"))
@@ -87,6 +87,13 @@ def call_arbiter(model, provider, prompt):
     else:
         r = subprocess.run(["hermes","chat","-q",prompt,"--provider","opencode-zen","-m",model], capture_output=True, text=True, timeout=600)
         return {"message": {"content": r.stdout}}
+
+def check_lmstudio():
+    try:
+        r = subprocess.run(["curl","-s","--max-time","5",LM_API.replace("/chat/completions","/models")], capture_output=True, text=True, timeout=10)
+        return r.returncode == 0
+    except:
+        return False
 
 def load_model(model):
     name = model.split("/")[-1].replace(" (1 variant)", "")
@@ -107,7 +114,7 @@ for wid, mname, mlabel in WORKERS:
     load_model(mname)
     t0 = time.time()
     try:
-        data = lm_request(mname, TASK, max_tok=8000, timeout=1500)
+        data = lm_request(mname, TASK, max_tok=20000, timeout=1500)
         t = time.time() - t0
         code = data.get("choices",[{}])[0].get("message",{}).get("content","")
         print(f"{t:.0f}s ({len(code)} chars)")
@@ -118,6 +125,10 @@ for wid, mname, mlabel in WORKERS:
     results[wid] = (mlabel, len(code), code)
 
 # ===== АРБИТР =====
+import os as _os
+_run_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "run_results")
+_os.makedirs(_run_dir, exist_ok=True)
+
 solutions_text = ""
 for wid in results:
     if results[wid][1] > 100:
@@ -151,7 +162,9 @@ if not arbiter_used:
     sys.exit(1)
 
 print(f"\nАрбитр: {arbiter_used}")
-print(verdict[:3000])
+with open(_os.path.join(_run_dir, "verdict.txt"), "w", encoding="utf-8") as f:
+    f.write(verdict)
+print(verdict)
 
 subprocess.run([LMS, "unload", "--all"], capture_output=True, timeout=30)
 print(f"\nГотово. Арбитр: {arbiter_used}")
