@@ -27,15 +27,15 @@
 ```
 Пользователь → Задача
       ↓
-LM Studio (5 рабочих параллельно)
-  W4 → qwen3.6-claude4.7
-  W5 → A5-qwen3.6-35b
-  W2 → nemotron-3-nano-30b
-  W1 → qwen3-coder-next
-  W9 → rnj-1-instruct
+LM Studio (5 рабочих последовательно)
+  W4 → qwen3.6-claude4.7-distill (25 GB)
+  W5 → A5-qwen3.6-35b (38 GB)
+  W2 → nemotron-3-nano-30b (34 GB)
+  W1 → qwen3-coder-next (43 GB)
+  W9 → rnj-1-instruct (5 GB)
       ↓
 Арбитр (minimax-m3:cloud → qwen3-coder:480b-cloud → nemotron-3-ultra-free)
-  ШАГ 1: Оценка каждой модели по 4 критериям
+  ШАГ 1: Оценка каждой модели
   ШАГ 2: Синтез улучшенного кода
   ШАГ 3: Проверка на ошибки
       ↓

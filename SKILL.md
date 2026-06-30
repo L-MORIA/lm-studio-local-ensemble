@@ -45,6 +45,15 @@ ARBITER_PROMPT = """Ты — арбитр-синтезатор кода.
 python scripts/run_ensemble.py "Твоя задача"
 ```
 
+## Известные проблемы и решения
+
+| Проблема | Решение |
+|----------|---------|
+| minimax-m3:cloud не отвечает | Передавать JSON через `--data-binary @file`, не через stdin. Убрать `max_tokens` и `options` |
+| qwen3-coder:480b-cloud не отвечает | То же решение — `--data-binary @file` |
+| LM Studio HTTP 400 | Модель не успела загрузиться. Исправлено: ждём статус Ready через `lms ps` |
+| Модели загружаются 2 раза | После `lms unload --all` ждём "No models" через `lms ps` (до 20s) |
+
 ## Требования
 
 - LM Studio с API Server на localhost:1234

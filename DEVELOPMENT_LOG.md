@@ -31,3 +31,21 @@
 - **Арбитр (запасной):** qwen3-coder:480b-cloud (Ollama)
 - **Арбитр (резерв):** nemotron-3-ultra-free (OpenCode Zen)
 - **Рабочие:** W4, W5, W1, W2, W9
+
+## 2026-06-30 — Исправление minimax-m3:cloud
+
+### Проблема
+minimax-m3:cloud не отвечал на запросы из run_ensemble.py, хотя прямой curl работал.
+
+### Причина
+Передача JSON через `input=p` в `subprocess.run` (stdin pipe) не работает с minimax. Прямой тест через `--data-binary @file` работал.
+
+### Решение
+Для minimax и qwen3-coder использовать `--data-binary @tmpfile.json` вместо stdin:
+```python
+with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+    json.dump(body, f, ensure_ascii=False)
+    tmpfile = f.name
+r = subprocess.run(["curl", "--data-binary", "@" + tmpfile, ...])
+os.unlink(tmpfile)
+```

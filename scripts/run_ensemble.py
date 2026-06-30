@@ -65,21 +65,58 @@ ARBITER_PROMPT = """Ты — арбитр-синтезатор кода. Тво�
 === ПРОВЕРКА ===
 ..."""
 
-def lm_request(model, prompt, max_tok=20000, timeout=1500):
+def lm_request(model, prompt, max_tok=68000, timeout=1500):
     p = json.dumps({"model":model,"messages":[{"role":"user","content":prompt}],"max_tokens":max_tok,"temperature":0.3,"stream":False}).encode()
     with urllib.request.urlopen(urllib.request.Request(LM_API, data=p, headers={"Content-Type":"application/json"}), timeout=timeout) as r:
         return json.loads(r.read())
 
-def ollama_request(model, prompt, max_tok=20000, timeout=600):
-    p = json.dumps({"model":model,"messages":[{"role":"user","content":prompt}],"stream":False,"options":{"num_ctx":65536,"temperature":0.2}}).encode()
-    r = subprocess.run(["curl","-s","--max-time",str(timeout),"-X","POST","-H","Content-Type: application/json; charset=utf-8","--data-binary","-",OLLAMA_API], input=p, capture_output=True, text=False, timeout=timeout+10)
-    return json.loads(r.stdout.decode("utf-8", errors="ignore"))
+def ollama_request(model, prompt, max_tok=68000, timeout=600):
+    body = {"model":model,"messages":[{"role":"user","content":prompt}],"stream":False}
+    if "minimax" not in model:
+        body["max_tokens"] = max_tok
+        body["options"] = {"num_ctx":65536, "temperature":0.2}
+    
+    # Для minimax используем временный файл (не stdin)
+    if "minimax" in model or "qwen3-coder" in model:
+        import tempfile
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as f:
+            json.dump(body, f, ensure_ascii=False)
+            tmpfile = f.name
+        try:
+            r = subprocess.run(["curl","-sS","--max-time",str(timeout),"-X","POST","-H","Content-Type: application/json; charset=utf-8","--data-binary","@" + tmpfile,OLLAMA_API],
+                capture_output=True, text=True, timeout=timeout+30)
+        finally:
+            os.unlink(tmpfile)
+    else:
+        p = json.dumps(body)
+        r = subprocess.run(["curl","-sS","--max-time",str(timeout),"-X","POST","-H","Content-Type: application/json; charset=utf-8","--data-binary","-",OLLAMA_API],
+            input=p, capture_output=True, text=True, timeout=timeout+30)
+    if r.returncode != 0 or not r.stdout.strip():
+        print(f"  stderr: {r.stderr[:200]}")
+        return {"message": {"content": ""}}
+    try:
+        return json.loads(r.stdout)
+    except json.JSONDecodeError as e:
+        print(f"  JSON error: {e}, raw: {r.stdout[:200]}")
+        return {"message": {"content": ""}}
 
-def check_arbiter(provider):
+def check_arbiter(model, provider):
     if provider == "ollama":
-        r = subprocess.run(["curl","-s","--max-time","5",OLLAMA_API.replace("/chat","/tags")], capture_output=True, text=True, timeout=10)
-        return r.returncode == 0
-    return True  # opencode-zen всегда проверяется через hermes
+        try:
+            r = subprocess.run(["curl","-s","--max-time","10",OLLAMA_API.replace("/chat","/tags")], capture_output=True, text=True, timeout=15)
+            if r.returncode != 0:
+                return False
+            models = json.loads(r.stdout).get("models", [])
+            return any(model == m.get("name","") or model in m.get("name","") for m in models)
+        except:
+            return False
+    elif provider == "opencode-zen":
+        try:
+            r = subprocess.run(["where", "hermes"], capture_output=True, text=True, timeout=5)
+            return r.returncode == 0
+        except:
+            return False
+    return False
 
 def call_arbiter(model, provider, prompt):
     if provider == "ollama":
@@ -97,10 +134,23 @@ def check_lmstudio():
 
 def load_model(model):
     name = model.split("/")[-1].replace(" (1 variant)", "")
-    subprocess.run([LMS, "unload", "--all"], capture_output=True, timeout=30)
-    time.sleep(2)
+    # Выгружаем все модели и ждём реальной выгрузки
+    subprocess.run([LMS, "unload", "--all"], capture_output=True, timeout=60)
+    for _ in range(20):
+        time.sleep(1)
+        r = subprocess.run([LMS, "ps"], capture_output=True, text=True, timeout=10)
+        if "No models are currently loaded" in r.stdout:
+            break
+    # Загружаем модель
     subprocess.run([LMS, "load", name], capture_output=True, timeout=1500)
-    time.sleep(3)
+    # Ждём пока модель появится в lms ps со статусом Ready
+    for _ in range(60):
+        time.sleep(2)
+        r = subprocess.run([LMS, "ps"], capture_output=True, text=True, timeout=10)
+        # Ищем строку с именем модели и статусом Ready/IDLE
+        if "Ready" in r.stdout or "IDLE" in r.stdout or "Loaded" in r.stdout:
+            if name in r.stdout or name.split(":")[0] in r.stdout:
+                    break
 
 print("="*60)
 print("  LM STUDIO LOCAL ENSEMBLE")
@@ -114,7 +164,7 @@ for wid, mname, mlabel in WORKERS:
     load_model(mname)
     t0 = time.time()
     try:
-        data = lm_request(mname, TASK, max_tok=20000, timeout=1500)
+        data = lm_request(mname, TASK, max_tok=68000, timeout=1500)
         t = time.time() - t0
         code = data.get("choices",[{}])[0].get("message",{}).get("content","")
         print(f"{t:.0f}s ({len(code)} chars)")
@@ -139,7 +189,7 @@ prompt = ARBITER_PROMPT.format(task=TASK, solutions=solutions_text)
 print(f"\nПоиск доступного арбитра...")
 arbiter_used = None
 for arb_model, arb_provider in ARBITERS:
-    if check_arbiter(arb_provider):
+    if check_arbiter(arb_model, arb_provider):
         try:
             print(f"[{arb_model}] (provider: {arb_provider})... ", end="", flush=True)
             t0 = time.time()

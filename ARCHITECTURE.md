@@ -30,10 +30,10 @@ User Task
 
 | ID | Model | Size | Architecture | tok/s | Loading |
 |----|-------|------|-------------|-------|---------|
-| W4 | qwen3.6-claude4.7-distill | 25 GB | MoE 256x2.6B | 35.4 | 42s |
-| W5 | A5 — qwen3.6-35b-a3b | 38 GB | MoE 35B-A3B | 18.9 | 68s |
-| W1 | qwen3-coder-next | 43 GB | MoE 512x2.5B | 56.1 | 75s |
-| W2 | nemotron-3-nano-30b | 34 GB | MoE 30B-A3B | 18.6 | 53s |
+| W4 | qwen3.6-claude4.7-distill | 25 GB | MoE | 35.4 | 42s |
+| W5 | A5 — qwen3.6-35b-a3b | 38 GB | MoE | 18.9 | 68s |
+| W1 | qwen3-coder-next | 43 GB | MoE | 56.1 | 75s |
+| W2 | nemotron-3-nano-30b | 34 GB | MoE | 18.6 | 53s |
 | W9 | rnj-1-instruct | 5 GB | Dense | 278 | 9s |
 
 ## Arbiter Chain

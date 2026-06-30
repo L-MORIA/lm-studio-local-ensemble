@@ -12,7 +12,7 @@
 
 Каждая модель тестировалась по единому циклу:
 1. `lms unload --all` → `lms load <model>` → замер времени загрузки
-2. 1 запрос к /v1/chat/completions (max_tokens=8000, timeout=1500s)
+2. 1 запрос к /v1/chat/completions (max_tokens=20000, timeout=1500s)
 3. Замер: общее время, completion_tokens, tok/s
 4. Сохранение кода и метрик
 
@@ -92,4 +92,5 @@
 | Код обрывался из-за max_tokens | Увеличить до 8000-25000 |
 | Обратные кавычки ломают bash | Использовать отдельные .py файлы, не -c |
 | Nemotron завышал оценки W2 (своя модель) | Проверять через независимого арбитра |
+| minimax-m3:cloud не отвечал через stdin | Использовать `--data-binary @file` вместо `input=p` в subprocess |
 | write_file заменяет `= 8000` на `=***` | Использовать прямой Python или cat > file |
