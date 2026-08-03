@@ -5,7 +5,7 @@ import json, subprocess, sys, time, os, urllib.request
 LMS = os.path.join(os.path.expanduser("~"), ".lmstudio", "bin", "lms.exe")
 LM_API = "http://localhost:1234/v1/chat/completions"
 TASK = "Напиши класс AsyncCSVParser, который асинхронно читает CSV-файл, валидирует строки по схеме (типы колонок), возвращает список словарей. Обработай ошибки: неправильный тип, пустые строки, кодировка. Добавь type hints. Напиши ПОЛНЫЙ законченный код."
-MAX_TOKENS=***
+MAX_TOKENS = 8000
 TIMEOUT = 1500
 
 MODEL = sys.argv[1] if len(sys.argv) > 1 else ""
